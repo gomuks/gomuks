@@ -9,7 +9,7 @@ export default defineConfig({
 	base: "./",
 	build: {
 		target: ["esnext", "firefox153", "chrome155", "safari27"],
-		chunkSizeWarningLimit: 4000,
+		chunkSizeWarningLimit: 4500,
 		rollupOptions: {
 			output: {
 				manualChunks: id => {
