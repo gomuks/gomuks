@@ -1,4 +1,264 @@
-# v26.06 (unreleased)
+# v26.11.1
+
+### Backend
+* Fixed removing own reactions failing.
+* Updated mautrix-go to build with goolm by default, even if the build tag
+  isn't specified.
+
+### Desktop
+* Updated to Electron 45
+
+# v26.11
+
+### Backend
+* Added RFC 10036 `Incremental` header for SSE connections so compatible reverse
+  proxies like Caddy disable buffering.
+* Added per-message profile info to push data.
+* Added support for FCM push gateways specified by the frontend.
+  * Currently, the push gateways need to be whitelisted in the config.
+* Added support for OAuth step-up auth with existing OAuth login methods.
+* Added methods for viewing and updating room directory.
+* Added config option to not delete media cache on logout.
+  * This is recommended if you share the media cache between multiple instances.
+* Added method to get the MSC4391 definitions of internal gomuks commands
+  (thanks to [@Henry-Hiles] in [#773]).
+* Added method for upgrading rooms (thanks to [@Henry-Hiles] in [#774]).
+* Added caching theme proxy.
+  * To use it, simply replace `https://css.gomuks.app` with `_gomuks` in your
+    CSS imports.
+  * The cache will keep previously loaded themes working even if it can't reach
+    css.gomuks.app.
+  * If you link to a specific commit, the backend will cache it permanently and
+    will never refetch. Non-specific commits are refetched at most once an hour.
+* Changed `get_mentions` to never return a null array.
+* Changed default build scripts to build with goolm.
+* Changed event processing to preserve unknown top-level fields. They'll be
+  placed under a custom `unknown_top_level` field.
+* Fixed event decryption lock not being acquired for sync properly, which lead
+  to some database queries timing out and failing due to deadlocks.
+
+### Web
+* Bumped minimum browser versions to Firefox 153, Chrome 155 and Safari 27.
+* Added support for stable policy list rooms.
+
+### C FFI
+* Added push message info to push notification handling instead of only
+  returning raw event and room info.
+  * Clients should prefer using only the pre-processed push data.
+* Added method to reset network connections.
+  * Clients should listen to OS-level network change events and call this to
+    reconnect faster.
+* Added method to pause sync without stopping the client entirely.
+* Added `GomuksAllocBuffer` for platforms where malloc isn't easily available
+  (thanks to [@Henry-Hiles] in [#771]).
+
+[@Henry-Hiles]: https://github.com/Henry-Hiles
+[#771]: https://github.com/gomuks/gomuks/pull/771
+[#773]: https://github.com/gomuks/gomuks/pull/773
+[#774]: https://github.com/gomuks/gomuks/pull/774
+
+# v26.10
+
+### Backend
+* Added fallback text if the preview message has no text itself.
+* Added h2c support for HTTP server.
+* Added option to listen with TLS.
+* Added option to change initial device displayname via the config file.
+* Added support for storing edits received from server-side aggregations.
+* Added support for displaying reactions with quotes in the text.
+* Added aggregation of own reaction event IDs.
+* Added room alias management RPC methods.
+* Added config options to change HTTP request timeouts.
+* Added `is_dm` flag to pushes.
+* Added `formatted_body` for fake events (like command responses) so frontends
+  that don't use the sanitized HTML can still render them.
+* Added RPC methods for calling MatrixRTC livekit token endpoints.
+* Added support for sending thread read receipts via RPC API.
+* Added support for logging out in the Wasm build.
+* Changed response type of `get_mentions` to support returning related events.
+* Changed HTML sanitizer to allow `<small>` tag.
+* Optimized filling reaction count and latest edit aggregations.
+* Improved various database indexes to be more efficient.
+* Fixed reaction counts not being recalculated when paginating history.
+* Fixed timeline reset failing when logged into an account that's only joined
+  to 1 room.
+* Fixed syncs not returning latest aggregation data when the original event and
+  aggregated events like edits and reactions were a part of the same sync.
+
+### Web
+* Added spacious room list style option, in addition to the existing compact
+  and standard styles.
+* Added support for removing own reactions by clicking on them.
+* Added `/upgraderoom` command, which pre-fills the room creation dialog.
+* Added locally failed sends (ones that didn't even reach the backend) to the
+  timeline to allow retrying them.
+* Added support for sharing plain text on Android.
+* Added support for sharing to a specific room on Android.
+* Added reporting sent messages to Android wrapper for updating native
+  conversation shortcuts.
+* Added option to override default preferences from backend config.
+* Added support for rendering galleries.
+  * Sending is also supported, but mostly disabled, as allowing sending such
+    backwards-incompatible events would be irresponsible.
+* Added support for dropping files in the chat view to upload them.
+* Improved picking the letter for fallback avatars.
+* Fixed pending device code login state not being cleared on successful login.
+* Fixed composer draft not being cleared when jumping to another room with
+  `/join`.
+* Fixed context menu opening on mobile when unspoilering text or clicking polls.
+* Fixed profiles not showing up in notifications panel.
+* Fixed copy /raw button for unencrypted events in encrypted rooms.
+* Fixed shares from Android being dropped if the main screen wasn't loaded.
+* Fixed extra whitespace when copying text from the event source view.
+
+### C FFI
+* Removed root parameter from `GomuksInit`.
+* Added `GomuksSetEnv` function for setting environment variables like `GOMUKS_ROOT`.
+* Added config parameter to `GomuksInit`.
+* Changed `GomuksHandlePush` to return room data in addition to the event.
+
+### Go RPC client
+* Fixed handling syncs without room metadata
+  (thanks to [@bleader] in [#763]).
+
+[@bleader]: https://github.com/bleader
+[#763]: https://github.com/gomuks/gomuks/pull/763
+
+# v26.09
+
+### Backend
+* Bumped minimum Go version to 1.26.
+* Added support for handling push notifications from homeserver.
+  * This is meant for clients that use gomuks as an SDK.
+    The web frontend won't use it.
+* Added support for accounts with a broken default SSSS key ID (likely caused
+  by setting up encryption with fluffychat).
+* Added `--update` flag to update the current backend binary and exit.
+* Added preview text to locally calculated content of events and stopped
+  mutating the raw content to remove fallbacks.
+* Added callback-based async methods to the C FFI.
+* Switched macOS CI builds to use goolm.
+* Fixed room sorting timestamp being bumped by all encrypted events instead of
+  only messages.
+
+### Web
+* Added swipe to reply.
+* Added support for jumping to raw event IDs using `/join`.
+* Added button to copy `/raw` command including per-message profile in event
+  source view.
+* Added `/version` command to check the current gomuks version.
+* Added app identifier to outgoing messages.
+* Added compact room list option.
+* Adjusted padding of composer and room list entries, and fixed alignment of
+  unread counters.
+* Changed room names in room list to be less bold when the room is fully read.
+* Changed default font to Inter instead of OS defaults.
+* Changed emoji/sticker/gif picker to not take up the entire screen on mobile.
+* Changed message send errors to be rendered more prominently.
+* Re-added support for Tenor in the gif picker.
+* Removed custom top context menu on mobile and changed the standard context
+  menu to open when tapping a message.
+* Disabled the ability to reply to internal command response messages.
+* Fixed message search results not showing date of newest result.
+* Fixed internal command response messages using a federated mxc for the avatar
+  instead of loading it locally.
+* Fixed tall images being stretched in the upload dialog.
+
+# v26.08
+
+### Backend
+* Added streaming HTTP response as an alternative for websockets.
+  * The stream can either use server-sent events (`text/event-stream`)
+    or plain JSON objects (`application/jsonl`) based on the `Accept` header.
+* Added support for room list catch-up syncs for frontends.
+* Added media download method to C FFI.
+* Added support for using the reply UI with the `/raw` command.
+* Added `/htmlmd` command which allows sending messages that mix HTML and
+  markdown.
+* Added support for calling any HTTP endpoint with basic auth without having
+  to exchange it for an auth cookie first.
+* Added `get_versions` and `get_capabilities` commands to get features supported
+  by the homeserver.
+* Switched to latest revision of [MSC4461] for sending per-message profiles.
+* Changed recovery key reset RPC API generate cross-signing with the recovery
+  key and taking them as a parameter to the upload request instead of generating
+  at upload time.
+* Changed format of `get_profile` responses to allow locally generated fields.
+* Changed sync responses to allow omitting any field in room entries.
+* Changed HTML sanitizer to only allow checkboxes inside unordered list items.
+* Changed room state resync to send space edges to clients if the room being
+  resynced is a space.
+* Changed verification check to fall back to the verify screen if the key backup
+  encryption key has changed.
+* Fixed HTML sanitizer not applying the depth limit specified by Matrix.
+* Fixed `prev_batch` token not being saved when paginating messages from the
+  server returns no new messages.
+* Fixed `prev_batch` not being reset on limited syncs.
+* Fixed clients never receiving initial sync payload if they connect during
+  database initialization.
+
+### Web
+* Added option to use server-sent events instead of websockets.
+* Added optional client-side room list cache, which is used to reduce the
+  initial payload size when reloading the page. The cache is enabled when both
+  SSE and low-bandwidth mode are enabled.
+* Added knocked users to room user list.
+* Added option to pin low priority rooms to bottom of room list.
+* Added option to stop counting unread messages in low priority rooms.
+* Added button to reset TOFU status after another user's master key changed.
+* Added hacky support for checking/unchecking todo list items in own messages.
+* Added button to subscribe to image packs in the image pack editor.
+* Added button to open the user's member event from the right panel user info.
+* Added button for fetching previous state events in the room state explorer.
+* Added current backend version string to settings.
+* Added support for [MSC4440] profile biographies.
+* Changed user info panel to blur any user-defined fields if the user is banned
+  in the current room.
+* Changed per-message profile rendering to not render "via" if the name is the
+  same.
+* Fixed websocket auto-reconnection getting throttled by browsers.
+* Fixed typing notifications getting stuck when the websocket reconnects.
+* Fixed unread counts and space bar not being visible when the room list was
+  resized to be too small.
+
+[MSC4440]: https://github.com/matrix-org/matrix-spec-proposals/pull/4440
+
+### Desktop
+* Added UI for managing backends.
+* Added option to disable tray icon.
+  * Closing the main window will stop the backend too when the tray is disabled.
+* Added option to disable notifications per backend.
+
+# v26.07
+
+### Backend
+* Updated Docker image to Alpine 3.24.
+* Added support for OAuth login.
+* Added command to create polls.
+* Fixed own profile being refetched too often.
+* Fixed initial sync of very big spaces.
+* Fixed direct chat status getting out of sync with `m.direct` in some rare cases.
+* Removed support for legacy SSO (legacy password auth is still supported).
+
+### Web
+* Added support for OAuth login.
+  * Device code login is the default. On servers that don't support it,
+    authorization code redirect login is supported in some limited cases.
+* Added rendering for polls.
+* Added power level changer in user info panel.
+* Added default aspect ratio for custom emojis to avoid timeline jumping when
+  lots of them are loaded.
+* Added own device list to settings.
+* Added room metadata changing to settings.
+* Added button to open settings without being in a room.
+* Split settings view into tabs so things are easier to find.
+* Changed behavior of escape key: it will now clear any reply state in the
+  composer (like it already did for edits) and/or close the right panel before
+  closing the room view.
+* Fixed sidebars not being properly resizable on small screens.
+* Fixed pasting commands (like `/raw`) on mobile.
+
+# v26.06
 
 ### Backend
 * Added local full-text search support.
@@ -19,7 +279,8 @@
   * Linux builds now have an actually usable browser engine,
     and macOS builds are signed to allow installing without workarounds.
   * The new wrapper supports both embedded and remote backends and can have
-    multiple backends at once.
+    multiple backends at once. Extra backends have to be added manually for now,
+    management UI will be added later.
 * Added message search panel.
 * Added separate message context menu button to open thread panel.
 * Added undo button to move a failed message send back into the composer.
@@ -27,6 +288,10 @@
 * Fixed reaction images not having a maximum width.
 * Fixed successfully decrypted events with an empty `type` showing up as waiting
   for decryption.
+* Fixed pinned messages view not showing edits of old messages.
+* Fixed emoji/sticker picker categories not adjusting to picker width properly.
+* Fixed bottom safe area inset not being applied properly when using Android
+  wrapper.
 
 # v26.05
 

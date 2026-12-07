@@ -11,8 +11,10 @@ import (
 
 	"go.mau.fi/util/jsontime"
 	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/crypto/attachment"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
+	"maunium.net/go/mautrix/oauth"
 	"maunium.net/go/mautrix/pushrules"
 
 	"go.mau.fi/gomuks/pkg/hicli/database"
@@ -109,6 +111,7 @@ type MarkReadParams struct {
 	RoomID      id.RoomID         `json:"room_id"`
 	EventID     id.EventID        `json:"event_id"`
 	ReceiptType event.ReceiptType `json:"receipt_type"`
+	ThreadID    string            `json:"thread_id,omitempty"`
 }
 
 type SetTypingParams struct {
@@ -118,6 +121,11 @@ type SetTypingParams struct {
 
 type GetProfileParams struct {
 	UserID id.UserID `json:"user_id"`
+}
+
+type ResetMasterKeyTOFUParams struct {
+	UserID    id.UserID `json:"user_id"`
+	MasterKey string    `json:"master_key"`
 }
 
 type GetMutualRoomsParams struct {
@@ -161,7 +169,8 @@ type GetRelatedEventsParams struct {
 	RoomID  id.RoomID  `json:"room_id"`
 	EventID id.EventID `json:"event_id"`
 
-	RelationType event.RelationType `json:"relation_type"`
+	RelationType event.RelationType `json:"relation_type,omitempty"`
+	EventType    string             `json:"event_type,omitempty"`
 }
 
 type GetStickyEventsParams struct {
@@ -196,6 +205,38 @@ type SendToDeviceParams struct {
 
 type ResolveAliasParams struct {
 	Alias id.RoomAlias `json:"alias"`
+}
+
+type GetLocalAliasesParams struct {
+	RoomID id.RoomID `json:"room_id"`
+}
+
+type CreateAliasParams struct {
+	RoomID      id.RoomID    `json:"room_id"`
+	Alias       id.RoomAlias `json:"alias"`
+	DeleteFirst bool         `json:"delete_first,omitzero"`
+}
+
+type DeleteAliasParams struct {
+	Alias id.RoomAlias `json:"alias"`
+}
+
+type PublishRoomParams struct {
+	RoomID     id.RoomID                       `json:"room_id"`
+	Visibility mautrix.RoomDirectoryVisibility `json:"visibility"`
+}
+
+type GetRoomVisibilityInDirectoryParams struct {
+	RoomID id.RoomID `json:"room_id"`
+}
+
+type RoomVisibilityResponse struct {
+	Visibility mautrix.RoomDirectoryVisibility `json:"visibility"`
+}
+
+type UpgradeRoomParams struct {
+	*mautrix.ReqUpgradeRoom
+	RoomID id.RoomID `json:"room_id"`
 }
 
 type LoginParams struct {
@@ -263,12 +304,12 @@ type SearchParams struct {
 	RoomIDs []id.RoomID `json:"room_ids,omitempty"`
 	// Users whose messages to search. If empty, messages from all users will be searched.
 	Senders      []id.UserID        `json:"senders,omitempty"`
-	MinTimestamp jsontime.UnixMilli `json:"min_timestamp,omitempty"`
-	MaxTimestamp jsontime.UnixMilli `json:"max_timestamp,omitempty"`
+	MinTimestamp jsontime.UnixMilli `json:"min_timestamp,omitzero"`
+	MaxTimestamp jsontime.UnixMilli `json:"max_timestamp,omitzero"`
 	// Whether to also search redacted events.
-	IncludeRedacted bool `json:"include_redacted,omitempty"`
+	IncludeRedacted bool `json:"include_redacted,omitzero"`
 	// Whether to sort results by timestamp instead of relevance.
-	SortByTime bool `json:"sort_by_time,omitempty"`
+	SortByTime bool `json:"sort_by_time,omitzero"`
 	// The next batch value from a previous response. All other parameters must remain exactly the same.
 	NextBatch string `json:"next_batch,omitempty"`
 }
@@ -392,6 +433,28 @@ type UploadMediaParams struct {
 	Quality int `json:"quality,omitempty"`
 }
 
+type DownloadMediaParams struct {
+	MXC id.ContentURI `json:"mxc"`
+	// Whether the media is encrypted. The keys are fetched from the local database.
+	Encrypted bool `json:"encrypted,omitempty"`
+	// Optionally, the raw keys for the file. This is only used if the keys aren't found in the database.
+	// Using this field is not recommended, except for custom events which the backend doesn't extract keys from.
+	Keys *attachment.EncryptedFile `json:"keys,omitempty"`
+
+	// If the media is an avatar, the backend will ensure that the mime type is acceptable.
+	// It will also ignore the server returning application/octet-stream and detect the mime from the data instead.
+	IsAvatar bool `json:"is_avatar,omitempty"`
+	// Whether the client wants a thumbnail of the avatar. This will always return a square webp image.
+	ThumbnailAvatar bool `json:"thumbnail_avatar,omitempty"`
+}
+
+type GetURLPreviewParams struct {
+	// The URL to generate a preview for.
+	URL string `json:"url"`
+	// Whether potential preview images should be encrypted.
+	Encrypt bool `json:"encrypt,omitempty"`
+}
+
 type ExportKeysParams struct {
 	Passphrase string    `json:"passphrase"`
 	RoomID     id.RoomID `json:"room_id,omitempty"`
@@ -401,4 +464,38 @@ type RerequestSessionParams struct {
 	RoomID    id.RoomID    `json:"room_id"`
 	SessionID id.SessionID `json:"session_id"`
 	Sender    id.UserID    `json:"sender"`
+}
+
+type OAuthSimpleDeviceCodeParams struct {
+	HomeserverURL string    `json:"homeserver_url"`
+	UserIDHint    id.UserID `json:"user_id_hint,omitempty"`
+}
+
+type OAuthRegisterClientParams struct {
+	HomeserverURL string `json:"homeserver_url"`
+	oauth.ClientMetadata
+}
+
+type OAuthGetAuthorizationURLParams struct {
+	HomeserverURL string `json:"homeserver_url"`
+	StepUpAuth    bool   `json:"step_up_auth"`
+	oauth.GetAuthorizationURLParams
+}
+
+type OAuthGenerateDeviceCodeParams struct {
+	HomeserverURL string `json:"homeserver_url"`
+	StepUpAuth    bool   `json:"step_up_auth"`
+	oauth.GenerateDeviceCodeParams
+}
+
+type OAuthExchangeTokenParams struct {
+	HomeserverURL string `json:"homeserver_url"`
+	StepUpAuth    bool   `json:"step_up_auth"`
+	oauth.ExchangeTokenParams
+}
+
+type OAuthPollDeviceCodeParams struct {
+	HomeserverURL string `json:"homeserver_url"`
+	StepUpAuth    bool   `json:"step_up_auth"`
+	oauth.PollDeviceCodeParams
 }

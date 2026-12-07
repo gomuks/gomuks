@@ -13,7 +13,8 @@
 //
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
-import {
+import type { ComposerState } from "@/ui/composer/MessageComposer.tsx"
+import type {
 	ContentURI,
 	CreateEventContent,
 	DeviceID,
@@ -30,7 +31,9 @@ import {
 	TombstoneEventContent,
 	UnknownEventContent,
 	UserID,
+	UserProfile,
 } from "./mxtypes.ts"
+import type { OAuthServerMetadata } from "./oauth.ts"
 
 export type EventRowID = number
 export type TimelineRowID = number
@@ -70,8 +73,6 @@ export interface DBRoom {
 	unread_notifications: number
 	unread_messages: number
 	marked_unread: boolean
-
-	prev_batch: string
 }
 
 export interface DBSpaceEdge {
@@ -102,11 +103,14 @@ export enum UnreadType {
 
 export interface LocalContent {
 	sanitized_html?: string
+	preview_text?: string
 	edit_source?: string
 	html_version?: number
 	was_plaintext?: boolean
 	big_emoji?: boolean
 	has_math?: boolean
+
+	gomuks_web_composer_state?: ComposerState
 }
 
 export interface BaseDBEvent {
@@ -123,6 +127,7 @@ export interface BaseDBEvent {
 	content: UnknownEventContent
 	unsigned: EventUnsigned
 	local_content?: LocalContent
+	unknown_top_level?: Record<string, unknown>
 
 	transaction_id?: string
 
@@ -134,6 +139,7 @@ export interface BaseDBEvent {
 	send_error?: string
 
 	reactions?: Record<string, number>
+	own_reactions?: Record<string, EventID[]>
 	last_edit_rowid?: EventRowID
 	unread_type: UnreadType
 
@@ -185,7 +191,7 @@ export interface MemReceipt extends DBReceipt {
 export interface PaginationResponse {
 	events: RawDBEvent[]
 	receipts: Record<EventID, DBReceipt[]>
-	related_events: RawDBEvent[]
+	related_events?: RawDBEvent[]
 	has_more: boolean
 }
 
@@ -195,6 +201,7 @@ export interface EventContextResponse {
 	before: RawDBEvent[]
 	after: RawDBEvent[]
 	event: RawDBEvent
+	related_events?: RawDBEvent[]
 }
 
 export interface MutualRoomsResponse {
@@ -203,9 +210,25 @@ export interface MutualRoomsResponse {
 	next_batch?: string
 }
 
+export interface SanitizedBio {
+	html: string
+	edit_source?: string
+}
+
+export interface GetProfileResponse {
+	profile: UserProfile
+	bio?: SanitizedBio
+}
+
 export interface ManualPaginationResponse {
 	events: RawDBEvent[]
 	next_batch?: string
+	related_events?: RawDBEvent[]
+}
+
+export interface GetMentionsResponse {
+	events: RawDBEvent[]
+	related_events?: RawDBEvent[]
 }
 
 export interface ResolveAliasResponse {
@@ -213,10 +236,15 @@ export interface ResolveAliasResponse {
 	servers: string[]
 }
 
+export interface GetLocalAliasesResponse {
+	aliases: RoomAlias[]
+}
+
 export interface LoginFlowsResponse {
-	flows: {
+	flows?: {
 		type: string
 	}[]
+	oauth?: OAuthServerMetadata
 }
 
 export interface EventUnsigned {
@@ -245,7 +273,7 @@ export function stringToRoomStateGUID(str?: string | null): RoomStateGUID | unde
 		return
 	}
 	const [roomID, type, stateKey] = str.split("/")
-	if (!roomID || !type || !stateKey) {
+	if (!roomID || !type || stateKey === undefined) {
 		return
 	}
 	return {
@@ -282,7 +310,7 @@ export interface JWTLoginRequest {
 
 export type LoginRequest = PasswordLoginRequest | SSOLoginRequest | JWTLoginRequest
 
-export type TrustState = "blacklisted" | "unverified" | "verified"
+export type TrustState = "blacklisted" | "device-key-mismatch" | "unverified" | "verified"
 	| "cross-signed-untrusted" | "cross-signed-tofu" | "cross-signed-verified"
 	| "unknown-device" | "forwarded" | "invalid"
 
@@ -302,6 +330,19 @@ export interface ProfileEncryptionInfo {
 	first_master_key: string
 	user_trusted: boolean
 	errors: string[]
+}
+
+export interface OwnDevice {
+	device_id: DeviceID
+	display_name: string
+	last_seen_ip: string
+	last_seen_ts: number
+}
+
+export interface GetOwnDevicesResponse {
+	encryption: ProfileEncryptionInfo
+	devices: OwnDevice[]
+	current_device: ProfileDevice
 }
 
 export interface DBPushRegistration {
@@ -346,6 +387,11 @@ export interface PassphraseMetadata {
 export interface RecoveryKeyResponse {
 	recovery_key: string
 	passphrase_meta?: PassphraseMetadata
+	cross_signing_keys: {
+		"m.cross_signing.master": string
+		"m.cross_signing.self_signing": string
+		"m.cross_signing.user_signing": string
+	}
 }
 
 interface BaseSearchParams {

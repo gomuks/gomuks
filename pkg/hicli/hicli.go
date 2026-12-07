@@ -24,6 +24,8 @@ import (
 	"go.mau.fi/util/dbutil"
 	_ "go.mau.fi/util/dbutil/litestream"
 	"go.mau.fi/util/exerrors"
+	"go.mau.fi/util/exsync"
+	"go.mau.fi/util/jsontime"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto"
 	"maunium.net/go/mautrix/crypto/backup"
@@ -45,8 +47,10 @@ type HiClient struct {
 	ClientStore *database.ClientStateStore
 	Log         zerolog.Logger
 
-	Initialized       bool
+	Initialized       *exsync.Event
 	VerificationState jsoncmd.VerificationState
+
+	InitialDeviceDisplayName string
 
 	KeyBackupVersion id.KeyBackupVersion
 	KeyBackupKey     *backup.MegolmBackupKey
@@ -56,17 +60,29 @@ type HiClient struct {
 	syncErrors int
 	lastSync   time.Time
 
+	RequestTimeout time.Duration
+
 	ToDeviceInSync atomic.Bool
 
 	EventHandler func(evt any)
 	LogoutFunc   func(context.Context) error
 
-	firstSyncReceived bool
-	syncingID         int
-	syncLock          sync.Mutex
-	stopSync          atomic.Pointer[context.CancelFunc]
-	encryptLock       sync.Mutex
-	loginLock         sync.Mutex
+	RemoveFallbacks bool
+
+	firstSyncReceived     bool
+	sendInitSyncToClients bool
+	syncingID             int
+	syncLock              sync.Mutex
+	stopping              bool
+	cancelSyncCtx         atomic.Pointer[context.CancelFunc]
+	syncPaused            atomic.Bool
+	encryptLock           sync.Mutex
+	loginLock             sync.Mutex
+	loadLock              sync.Mutex
+
+	eventDecryptionLock        sync.Mutex
+	backgroundMegolmDecrypters safeWaitGroup
+	eventDecryptionWaiters     *exsync.Map[id.EventID, chan struct{}]
 
 	requestQueueWakeup chan struct{}
 
@@ -84,12 +100,41 @@ type HiClient struct {
 	directChatUsers     event.DirectChatsEventContent
 	directChatRooms     map[id.RoomID]id.UserID
 
-	perMessageProfiles atomic.Pointer[map[string]*event.BeeperPerMessageProfile]
+	globalPerMessageProfiles atomic.Pointer[*event.PerMessageProfilesEventContent]
+	roomPerMessageProfiles   *exsync.Map[id.RoomID, *event.PerMessageProfilesEventContent]
+
+	pendingOAuthAutoDeviceCode atomic.Pointer[jsoncmd.OAuthPollDeviceCodeParams]
 
 	lastOwnProfileFetch time.Time
 	ownProfileFetchLock sync.Mutex
 
 	API *JSONAPI
+}
+
+type safeWaitGroup struct {
+	l sync.Mutex
+	w *sync.WaitGroup
+}
+
+func (sfg *safeWaitGroup) Wait() {
+	sfg.l.Lock()
+	w := sfg.w
+	sfg.w = nil
+	sfg.l.Unlock()
+	if w != nil {
+		w.Wait()
+	}
+}
+
+func (sfg *safeWaitGroup) Task() func() {
+	sfg.l.Lock()
+	if sfg.w == nil {
+		sfg.w = &sync.WaitGroup{}
+	}
+	w := sfg.w
+	w.Add(1)
+	sfg.l.Unlock()
+	return w.Done
 }
 
 var (
@@ -116,10 +161,17 @@ func New(rawDB, cryptoDB *dbutil.Database, log zerolog.Logger, pickleKey []byte,
 		DB:  db,
 		Log: log,
 
-		requestQueueWakeup:    make(chan struct{}, 1),
-		jsonRequests:          make(map[int64]context.CancelCauseFunc),
-		paginationInterrupter: make(map[id.RoomID]context.CancelCauseFunc),
-		sendLock:              make(map[id.RoomID]*sync.Mutex),
+		InitialDeviceDisplayName: DefaultInitialDeviceDisplayName,
+
+		eventDecryptionWaiters: exsync.NewMap[id.EventID, chan struct{}](),
+		requestQueueWakeup:     make(chan struct{}, 1),
+		jsonRequests:           make(map[int64]context.CancelCauseFunc),
+		paginationInterrupter:  make(map[id.RoomID]context.CancelCauseFunc),
+		sendLock:               make(map[id.RoomID]*sync.Mutex),
+
+		roomPerMessageProfiles: exsync.NewMap[id.RoomID, *event.PerMessageProfilesEventContent](),
+
+		Initialized: exsync.NewEvent(),
 
 		EventHandler: evtHandler,
 	}
@@ -147,10 +199,11 @@ func New(rawDB, cryptoDB *dbutil.Database, log zerolog.Logger, pickleKey []byte,
 			},
 			Timeout: 300 * time.Second,
 		},
-		Syncer:     (*hiSyncer)(c),
-		Store:      (*hiStore)(c),
-		StateStore: c.ClientStore,
-		Log:        log.With().Str("component", "mautrix client").Logger(),
+		SaveNewToken: c.saveOAuthTokens,
+		Syncer:       (*hiSyncer)(c),
+		Store:        (*hiStore)(c),
+		StateStore:   c.ClientStore,
+		Log:          log.With().Str("component", "mautrix client").Logger(),
 
 		SyncPresence: event.PresenceOffline,
 
@@ -160,12 +213,36 @@ func New(rawDB, cryptoDB *dbutil.Database, log zerolog.Logger, pickleKey []byte,
 	c.CryptoStore = crypto.NewSQLCryptoStore(cryptoDB, dbutil.ZeroLogger(log.With().Str("db_section", "crypto").Logger()), "", "", pickleKey)
 	cryptoLog := log.With().Str("component", "crypto").Logger()
 	c.Crypto = crypto.NewOlmMachine(c.Client, &cryptoLog, c.CryptoStore, c.ClientStore)
+	c.Crypto.SetMegolmDecryptLock(c.withEventDecryptionLock)
 	c.Crypto.SessionReceived = c.handleReceivedMegolmSession
 	c.Crypto.DisableRatchetTracking = true
 	c.Crypto.DisableDecryptKeyFetching = true
 	c.Crypto.IgnorePostDecryptionParseErrors = true
 	c.Client.Crypto = (*hiCryptoHelper)(c)
 	return c
+}
+
+func (h *HiClient) saveOAuthTokens(ctx context.Context, refreshToken, accessToken string, expiry time.Time) error {
+	acc := h.Account
+	if acc == nil {
+		zerolog.Ctx(ctx).Warn().Msg("No account, not saving oauth tokens")
+		return nil
+	}
+	acc.RefreshToken = refreshToken
+	acc.AccessToken = accessToken
+	acc.Expiry = jsontime.UM(expiry)
+	for {
+		err := h.DB.Account.PutRefreshToken(ctx, acc.UserID, refreshToken, accessToken, expiry)
+		if err == nil || !isDatabaseBusyError(err) {
+			return err
+		}
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to save refresh token, retrying")
+		select {
+		case <-time.After(100 * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 func (h *HiClient) tempClient(homeserverURL string) (*mautrix.Client, error) {
@@ -187,10 +264,21 @@ func (h *HiClient) IsLoggedIn() bool {
 	return h.Account != nil
 }
 
-func (h *HiClient) Start(ctx context.Context, userID id.UserID, expectedAccount *database.Account) error {
-	if expectedAccount != nil && userID != expectedAccount.UserID {
-		panic(fmt.Errorf("invalid parameters: different user ID in expected account and user ID"))
+func (h *HiClient) ShouldSendInitPayload() bool {
+	acc := h.Account
+	return acc != nil && acc.NextBatch != "" && h.VerificationState.IsVerified
+}
+
+func (h *HiClient) Load(ctx context.Context, userID id.UserID) error {
+	h.loadLock.Lock()
+	defer h.loadLock.Unlock()
+	if h.Account != nil {
+		if h.Account.UserID != userID {
+			return fmt.Errorf("hicli already loaded with a different user ID: %s != %s", h.Account.UserID, userID)
+		}
+		return nil
 	}
+
 	err := h.DB.Upgrade(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to upgrade hicli db: %w", err)
@@ -202,14 +290,6 @@ func (h *HiClient) Start(ctx context.Context, userID id.UserID, expectedAccount 
 	account, err := h.DB.Account.Get(ctx, userID)
 	if err != nil {
 		return err
-	} else if account == nil && expectedAccount != nil {
-		err = h.DB.Account.Put(ctx, expectedAccount)
-		if err != nil {
-			return err
-		}
-		account = expectedAccount
-	} else if expectedAccount != nil && expectedAccount.DeviceID != account.DeviceID {
-		return fmt.Errorf("device ID mismatch: expected %s, got %s", expectedAccount.DeviceID, account.DeviceID)
 	}
 	if account != nil {
 		zerolog.Ctx(ctx).Debug().Stringer("user_id", account.UserID).Msg("Preparing client with existing credentials")
@@ -218,12 +298,8 @@ func (h *HiClient) Start(ctx context.Context, userID id.UserID, expectedAccount 
 		h.CryptoStore.DeviceID = account.DeviceID
 		h.Client.UserID = account.UserID
 		h.Client.DeviceID = account.DeviceID
-		h.Client.AccessToken = account.AccessToken
+		h.Client.OAuthSetTokens(account.ClientID, account.RefreshToken, account.AccessToken, account.Expiry.Time)
 		h.Client.HomeserverURL, err = url.Parse(account.HomeserverURL)
-		if err != nil {
-			return err
-		}
-		err = h.CheckServerVersions(ctx)
 		if err != nil {
 			return err
 		}
@@ -231,8 +307,40 @@ func (h *HiClient) Start(ctx context.Context, userID id.UserID, expectedAccount 
 		if err != nil {
 			return fmt.Errorf("failed to load olm machine: %w", err)
 		}
+		err = h.repairOTKsIfNeeded(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = h.checkIsCurrentDeviceVerified(ctx, true)
+		if err != nil {
+			return err
+		}
+		h.loadStoredPushRules(ctx)
+	}
+	return nil
+}
 
-		h.VerificationState, err = h.checkIsCurrentDeviceVerified(ctx)
+func (h *HiClient) repairOTKsIfNeeded(ctx context.Context) error {
+	exists, err := h.DB.TableExists(ctx, "otks_need_reset")
+	if err != nil || !exists {
+		return err
+	}
+	err = h.Crypto.RepairOneTimeKeys(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = h.DB.Exec(ctx, "DROP TABLE otks_need_reset")
+	return err
+}
+
+func (h *HiClient) Start(ctx context.Context) error {
+	if h.Account != nil {
+		err := h.CheckServerVersions(ctx)
+		if err != nil {
+			return err
+		}
+
+		h.VerificationState, err = h.checkIsCurrentDeviceVerified(ctx, false)
 		if err != nil {
 			return err
 		}
@@ -240,12 +348,18 @@ func (h *HiClient) Start(ctx context.Context, userID id.UserID, expectedAccount 
 		zerolog.Ctx(ctx).Debug().
 			Any("verification_state", h.VerificationState).
 			Msg("Checked current device verification status")
+
 		if h.VerificationState.IsVerified {
+			h.sendInitSyncToClients = false
 			go h.Sync()
+		} else {
+			h.sendInitSyncToClients = true
 		}
 		go h.loadOwnProfile(ctx)
+	} else {
+		h.sendInitSyncToClients = true
 	}
-	h.Initialized = true
+	h.Initialized.Set()
 	h.dispatchCurrentState()
 	return nil
 }
@@ -255,6 +369,9 @@ var ErrOutdatedServer = errors.New("homeserver is outdated")
 var MinimumSpecVersion = mautrix.SpecV11
 
 func (h *HiClient) CheckServerVersions(ctx context.Context) error {
+	if h.Client.SpecVersions != nil {
+		return nil
+	}
 	return h.checkServerVersions(ctx, h.Client)
 }
 
@@ -268,7 +385,8 @@ func (h *HiClient) checkServerVersions(ctx context.Context, cli *mautrix.Client)
 	return nil
 }
 
-func (h *HiClient) maybeUpdateOwnProfile(ctx context.Context, profile json.RawMessage) {
+func (h *HiClient) maybeUpdateOwnProfile(profile json.RawMessage) {
+	ctx := h.Log.WithContext(context.TODO())
 	h.ownProfileFetchLock.Lock()
 	defer h.ownProfileFetchLock.Unlock()
 	if time.Since(h.lastOwnProfileFetch) < 1*time.Minute {
@@ -287,24 +405,51 @@ func (h *HiClient) loadOwnProfile(ctx context.Context) {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to get own profile")
 		return
 	}
+	h.lastOwnProfileFetch = time.Now()
 	if profile.DisplayName != h.Account.DisplayName || profile.AvatarURL != h.Account.AvatarURL {
 		h.Account.DisplayName = profile.DisplayName
 		h.Account.AvatarURL = profile.AvatarURL
-		//err = h.DB.Account.Put(ctx, h.Account)
-		//if err != nil {
-		//	zerolog.Ctx(ctx).Err(err).Msg("Failed to update account with profile information")
-		//}
+		err = h.DB.Account.PutProfile(ctx, h.Account.UserID, h.Account.DisplayName, h.Account.AvatarURL)
+		if err != nil {
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to update account with profile information")
+		}
 		h.dispatchCurrentState()
 	}
 }
 
+func (h *HiClient) withEventDecryptionLock(ctx context.Context, sessID id.SessionID, storeOnly bool, fn func(context.Context) error) error {
+	if ctx.Value(eventDecryptionLockContextKey) != nil {
+		return fn(ctx)
+	}
+	if sessID != "" && !storeOnly && ctx.Value(syncContextKey) != nil {
+		zerolog.Ctx(ctx).Warn().
+			Stringer("megolm_session_id", sessID).
+			Bool("store_only", storeOnly).
+			Msg("Acquiring event decryption lock during sync")
+	}
+	start := time.Now()
+	h.eventDecryptionLock.Lock()
+	defer h.eventDecryptionLock.Unlock()
+	dur := time.Since(start)
+	if dur > 5*time.Second {
+		zerolog.Ctx(ctx).Warn().Dur("wait_dur", dur).Msg("Waited long to acquire event decryption lock")
+	}
+	start = time.Now()
+	err := fn(context.WithValue(ctx, eventDecryptionLockContextKey, true))
+	dur = time.Since(start)
+	if dur > 5*time.Second {
+		zerolog.Ctx(ctx).Warn().Dur("exec_dur", dur).Msg("Held event decryption lock for long")
+	}
+	return err
+}
+
 func (h *HiClient) IsSyncing() bool {
-	return h.stopSync.Load() != nil
+	return h.cancelSyncCtx.Load() != nil
 }
 
 func (h *HiClient) Sync() {
 	h.Client.StopSync()
-	if fn := h.stopSync.Load(); fn != nil {
+	if fn := h.cancelSyncCtx.Swap(nil); fn != nil {
 		(*fn)()
 	}
 	h.syncLock.Lock()
@@ -317,7 +462,13 @@ func (h *HiClient) Sync() {
 		Logger()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	h.stopSync.Store(&cancel)
+	if fn := h.cancelSyncCtx.Swap(&cancel); fn != nil {
+		(*fn)()
+	}
+	if h.syncPaused.Load() {
+		log.Debug().Msg("Not starting sync as it is paused")
+		return
+	}
 	go h.RunRequestQueue(h.Log.WithContext(ctx))
 	go h.LoadPushRules(h.Log.WithContext(ctx))
 	ctx = log.WithContext(ctx)
@@ -326,7 +477,7 @@ func (h *HiClient) Sync() {
 	if err != nil && ctx.Err() == nil {
 		h.markSyncErrored(err, true)
 		log.Err(err).Msg("Fatal error in syncer")
-		if errors.Is(err, mautrix.MUnknownToken) && h.LogoutFunc != nil {
+		if (errors.Is(err, mautrix.MUnknownToken) || errors.Is(err, mautrix.ErrOAuthInvalidGrant)) && h.LogoutFunc != nil {
 			go func() {
 				err = h.LogoutFunc(h.Log.WithContext(context.Background()))
 				if err != nil {
@@ -340,14 +491,52 @@ func (h *HiClient) Sync() {
 	}
 }
 
-func (h *HiClient) Stop() {
+func (h *HiClient) stopSync() {
 	h.Client.StopSync()
-	if fn := h.stopSync.Swap(nil); fn != nil {
+	if fn := h.cancelSyncCtx.Swap(nil); fn != nil {
 		(*fn)()
 	}
+}
+
+func (h *HiClient) PauseSync() {
+	h.syncPaused.Store(true)
+	h.stopSync()
+}
+
+func (h *HiClient) ResumeSync() {
+	wasPaused := h.syncPaused.Swap(false)
+	if wasPaused && h.IsLoggedIn() && h.VerificationState.IsVerified {
+		go h.Sync()
+	}
+}
+
+func (h *HiClient) ResetNetworkConnections() {
+	if h.Client.RequestRetryTrigger == nil {
+		h.Log.Warn().Msg("ResetNetworkConnections called without RequestRetryTrigger being set")
+		return
+	}
+	transportClone := h.Client.Client.Transport.(*http.Transport).Clone()
+	h.Client.Client = &http.Client{
+		Transport: transportClone,
+		Timeout:   h.Client.Client.Timeout,
+	}
+	if h.firstSyncReceived {
+		transportClone.ResponseHeaderTimeout = h.RequestTimeout
+		h.Client.Client.Timeout = 3 * h.RequestTimeout
+	} else {
+		transportClone.ResponseHeaderTimeout = 300 * time.Second
+		h.Client.Client.Timeout = 300 * time.Second
+	}
+	h.Client.RequestRetryTrigger.Notify()
+}
+
+func (h *HiClient) Stop() {
+	h.stopping = true
+	h.stopSync()
 	h.syncLock.Lock()
 	//lint:ignore SA2001 just acquire the lock to make sure Sync is done
 	h.syncLock.Unlock()
+	h.backgroundMegolmDecrypters.Wait()
 	err := h.DB.Close()
 	if err != nil {
 		h.Log.Err(err).Msg("Failed to close database cleanly")

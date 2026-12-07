@@ -33,11 +33,14 @@ const (
 	DiscardSession = "discardsession"
 	Devtools       = "devtools"
 	Meow           = "meow"
+	Version        = "version"
 	AddAlias       = "alias add"
 	DelAlias       = "alias del"
 	ConvertToDM    = "converttodm"
 	ConvertToRoom  = "converttoroom"
 	PowerLevel     = "powerlevel"
+	Poll           = "poll"
+	UpgradeRoom    = "upgraderoom"
 )
 
 var CommandDefinitions = []*cmdschema.EventContent{{
@@ -49,8 +52,11 @@ var CommandDefinitions = []*cmdschema.EventContent{{
 		Description: event.MakeExtensibleText("Meow"),
 	}},
 }, {
+	Command:     Version,
+	Description: event.MakeExtensibleText("Get the running version of the gomuks backend"),
+}, {
 	Command:     Join,
-	Aliases:     []string{"open"},
+	Aliases:     []string{"open", "jump"},
 	Description: event.MakeExtensibleText("Jump to the join room view by ID, alias or link"),
 	Parameters: []*cmdschema.Parameter{{
 		Key:         "room_reference",
@@ -60,6 +66,11 @@ var CommandDefinitions = []*cmdschema.EventContent{{
 		Key:         "reason",
 		Schema:      cmdschema.PrimitiveTypeString.Schema(),
 		Description: event.MakeExtensibleText("Reason for joining"),
+		Optional:    true,
+	}, {
+		Key:         "via",
+		Schema:      cmdschema.Array(cmdschema.PrimitiveTypeServerName.Schema()),
+		Description: event.MakeExtensibleText("Via server"),
 		Optional:    true,
 	}},
 	TailParam: "reason",
@@ -239,6 +250,9 @@ var CommandDefinitions = []*cmdschema.EventContent{{
 	Command:     ConvertToRoom,
 	Description: event.MakeExtensibleText("Remove marking the current room as a DM"),
 }, {
+	Command:     UpgradeRoom,
+	Description: event.MakeExtensibleText("Open a room creation dialog to upgrade the current room"),
+}, {
 	Command:     PowerLevel,
 	Description: event.MakeExtensibleText("Change a power level in the current room"),
 	Parameters: []*cmdschema.Parameter{{
@@ -249,5 +263,22 @@ var CommandDefinitions = []*cmdschema.EventContent{{
 		Key:         "value",
 		Schema:      cmdschema.PrimitiveTypeInteger.Schema(),
 		Description: event.MakeExtensibleText("The new power level for the thing"),
+	}},
+}, {
+	Command:     Poll,
+	Description: event.MakeExtensibleText("Create a new poll"),
+	Parameters: []*cmdschema.Parameter{{
+		Key:         "question",
+		Schema:      cmdschema.PrimitiveTypeString.Schema(),
+		Description: event.MakeExtensibleText("The question to ask in the poll"),
+	}, {
+		Key:          "max_selections",
+		Schema:       cmdschema.PrimitiveTypeInteger.Schema(),
+		Description:  event.MakeExtensibleText("The maximum number of answers a user can select. Defaults to 1."),
+		DefaultValue: 1,
+	}, {
+		Key:         "options",
+		Schema:      cmdschema.Array(cmdschema.PrimitiveTypeString.Schema()),
+		Description: event.MakeExtensibleText("The possible answers to the poll"),
 	}},
 }}

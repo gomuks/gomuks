@@ -10,11 +10,15 @@ import (
 	"context"
 
 	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/event/cmdschema"
 	"maunium.net/go/mautrix/id"
+	"maunium.net/go/mautrix/oauth"
 
 	"go.mau.fi/gomuks/pkg/hicli/database"
 	"go.mau.fi/gomuks/pkg/hicli/jsoncmd"
 )
+
+var _ jsoncmd.GomuksAPI = (*GomuksRPC)(nil)
 
 func (gr *GomuksRPC) GetState(ctx context.Context) (*jsoncmd.ClientState, error) {
 	return executeRequest(gr, ctx, jsoncmd.GetState, nil)
@@ -68,7 +72,7 @@ func (gr *GomuksRPC) SetTyping(ctx context.Context, params *jsoncmd.SetTypingPar
 	return executeRequestNoResponse(gr, ctx, jsoncmd.SetTyping, params)
 }
 
-func (gr *GomuksRPC) GetProfile(ctx context.Context, params *jsoncmd.GetProfileParams) (*mautrix.RespUserProfile, error) {
+func (gr *GomuksRPC) GetProfile(ctx context.Context, params *jsoncmd.GetProfileParams) (*jsoncmd.GetProfileResponse, error) {
 	return executeRequest(gr, ctx, jsoncmd.GetProfile, params)
 }
 
@@ -84,8 +88,16 @@ func (gr *GomuksRPC) TrackUserDevices(ctx context.Context, params *jsoncmd.GetPr
 	return executeRequest(gr, ctx, jsoncmd.TrackUserDevices, params)
 }
 
+func (gr *GomuksRPC) ResetMasterKeyTOFU(ctx context.Context, params *jsoncmd.ResetMasterKeyTOFUParams) (*jsoncmd.ProfileEncryptionInfo, error) {
+	return executeRequest(gr, ctx, jsoncmd.ResetMasterKeyTOFU, params)
+}
+
 func (gr *GomuksRPC) GetProfileEncryptionInfo(ctx context.Context, params *jsoncmd.GetProfileParams) (*jsoncmd.ProfileEncryptionInfo, error) {
 	return executeRequest(gr, ctx, jsoncmd.GetProfileEncryptionInfo, params)
+}
+
+func (gr *GomuksRPC) GetOwnDevices(ctx context.Context) (*jsoncmd.GetOwnDevicesResponse, error) {
+	return executeRequest(gr, ctx, jsoncmd.GetOwnDevices, nil)
 }
 
 func (gr *GomuksRPC) GetEvent(ctx context.Context, params *jsoncmd.GetEventParams) (*database.Event, error) {
@@ -136,7 +148,7 @@ func (gr *GomuksRPC) SearchServer(ctx context.Context, params *jsoncmd.SearchSer
 	return executeRequest(gr, ctx, jsoncmd.SearchServer, params)
 }
 
-func (gr *GomuksRPC) GetMentions(ctx context.Context, params *jsoncmd.GetMentionsParams) ([]*database.Event, error) {
+func (gr *GomuksRPC) GetMentions(ctx context.Context, params *jsoncmd.GetMentionsParams) (*jsoncmd.GetMentionsResponse, error) {
 	return executeRequest(gr, ctx, jsoncmd.GetMentions, params)
 }
 
@@ -184,6 +196,34 @@ func (gr *GomuksRPC) ResolveAlias(ctx context.Context, params *jsoncmd.ResolveAl
 	return executeRequest(gr, ctx, jsoncmd.ResolveAlias, params)
 }
 
+func (gr *GomuksRPC) GetLocalAliases(ctx context.Context, params *jsoncmd.GetLocalAliasesParams) (*mautrix.RespAliasList, error) {
+	return executeRequest(gr, ctx, jsoncmd.GetLocalAliases, params)
+}
+
+func (gr *GomuksRPC) CreateAlias(ctx context.Context, params *jsoncmd.CreateAliasParams) error {
+	return executeRequestNoResponse(gr, ctx, jsoncmd.CreateAlias, params)
+}
+
+func (gr *GomuksRPC) DeleteAlias(ctx context.Context, params *jsoncmd.DeleteAliasParams) error {
+	return executeRequestNoResponse(gr, ctx, jsoncmd.DeleteAlias, params)
+}
+
+func (gr *GomuksRPC) GetRoomDirectory(ctx context.Context, req *mautrix.ReqPublicRooms) (*mautrix.RespPublicRooms, error) {
+	return executeRequest(gr, ctx, jsoncmd.GetRoomDirectory, req)
+}
+
+func (gr *GomuksRPC) PublishRoom(ctx context.Context, params *jsoncmd.PublishRoomParams) error {
+	return executeRequestNoResponse(gr, ctx, jsoncmd.PublishRoom, params)
+}
+
+func (gr *GomuksRPC) GetRoomVisibility(ctx context.Context, params *jsoncmd.GetRoomVisibilityInDirectoryParams) (*jsoncmd.RoomVisibilityResponse, error) {
+	return executeRequest(gr, ctx, jsoncmd.GetRoomVisibility, params)
+}
+
+func (gr *GomuksRPC) UpgradeRoom(ctx context.Context, params *jsoncmd.UpgradeRoomParams) (*mautrix.RespUpgradeRoom, error) {
+	return executeRequest(gr, ctx, jsoncmd.UpgradeRoom, params)
+}
+
 func (gr *GomuksRPC) RequestOpenIDToken(ctx context.Context) (*mautrix.RespOpenIDToken, error) {
 	return executeRequest(gr, ctx, jsoncmd.RequestOpenIDToken, nil)
 }
@@ -208,8 +248,40 @@ func (gr *GomuksRPC) DiscoverHomeserver(ctx context.Context, params *jsoncmd.Dis
 	return executeRequest(gr, ctx, jsoncmd.DiscoverHomeserver, params)
 }
 
-func (gr *GomuksRPC) GetLoginFlows(ctx context.Context, params *jsoncmd.GetLoginFlowsParams) (*mautrix.RespLoginFlows, error) {
+func (gr *GomuksRPC) GetLoginFlows(ctx context.Context, params *jsoncmd.GetLoginFlowsParams) (*jsoncmd.LoginFlowsResponse, error) {
 	return executeRequest(gr, ctx, jsoncmd.GetLoginFlows, params)
+}
+
+func (gr *GomuksRPC) GetVersions(ctx context.Context) (*mautrix.RespVersions, error) {
+	return executeRequest(gr, ctx, jsoncmd.GetVersions, nil)
+}
+
+func (gr *GomuksRPC) GetCapabilities(ctx context.Context) (*mautrix.RespCapabilities, error) {
+	return executeRequest(gr, ctx, jsoncmd.GetCapabilities, nil)
+}
+
+func (gr *GomuksRPC) OAuthRegisterClient(ctx context.Context, params *jsoncmd.OAuthRegisterClientParams) (*oauth.ClientMetadata, error) {
+	return executeRequest(gr, ctx, jsoncmd.OAuthRegisterClient, params)
+}
+
+func (gr *GomuksRPC) OAuthGetAuthorizationURL(ctx context.Context, params *jsoncmd.OAuthGetAuthorizationURLParams) (*oauth.AuthorizationCodeResponse, error) {
+	return executeRequest(gr, ctx, jsoncmd.OAuthGetAuthorizationURL, params)
+}
+
+func (gr *GomuksRPC) OAuthExchangeToken(ctx context.Context, params *jsoncmd.OAuthExchangeTokenParams) error {
+	return executeRequestNoResponse(gr, ctx, jsoncmd.OAuthExchangeToken, params)
+}
+
+func (gr *GomuksRPC) OAuthGenerateDeviceCode(ctx context.Context, params *jsoncmd.OAuthGenerateDeviceCodeParams) (*oauth.DeviceCodeResponse, error) {
+	return executeRequest(gr, ctx, jsoncmd.OAuthGenerateDeviceCode, params)
+}
+
+func (gr *GomuksRPC) OAuthSimpleDeviceCode(ctx context.Context, params *jsoncmd.OAuthSimpleDeviceCodeParams) (*oauth.DeviceCodeResponse, error) {
+	return executeRequest(gr, ctx, jsoncmd.OAuthSimpleDeviceCode, params)
+}
+
+func (gr *GomuksRPC) OAuthPollDeviceCode(ctx context.Context, params *jsoncmd.OAuthPollDeviceCodeParams) error {
+	return executeRequestNoResponse(gr, ctx, jsoncmd.OAuthPollDeviceCode, params)
 }
 
 func (gr *GomuksRPC) RegisterPush(ctx context.Context, params *database.PushRegistration) error {
@@ -224,6 +296,18 @@ func (gr *GomuksRPC) GetTurnServers(ctx context.Context) (*mautrix.RespTurnServe
 	return executeRequest(gr, ctx, jsoncmd.GetTurnServers, nil)
 }
 
+func (gr *GomuksRPC) GetRTCTransports(ctx context.Context) (*mautrix.RespRTCTransports, error) {
+	return executeRequest(gr, ctx, jsoncmd.GetRTCTransports, nil)
+}
+
+func (gr *GomuksRPC) RTCLivekitGetToken(ctx context.Context, req *mautrix.ReqRTCLivekitGetToken) (*mautrix.RespRTCLivekitGetToken, error) {
+	return executeRequest(gr, ctx, jsoncmd.RTCLivekitGetToken, req)
+}
+
+func (gr *GomuksRPC) RTCLivekitDelegateDelayedLeave(ctx context.Context, req *mautrix.ReqRTCLivekitDelegateDelayedLeave) (*mautrix.RespRTCLivekitDelegateDelayedLeave, error) {
+	return executeRequest(gr, ctx, jsoncmd.RTCLivekitDelegateDelayedLeave, req)
+}
+
 func (gr *GomuksRPC) GetMediaConfig(ctx context.Context) (*mautrix.RespMediaConfig, error) {
 	return executeRequest(gr, ctx, jsoncmd.GetMediaConfig, nil)
 }
@@ -234,4 +318,8 @@ func (gr *GomuksRPC) CalculateRoomID(ctx context.Context, params *jsoncmd.Calcul
 
 func (gr *GomuksRPC) RerequestSession(ctx context.Context, params *jsoncmd.RerequestSessionParams) error {
 	return executeRequestNoResponse(gr, ctx, jsoncmd.RerequestSession, params)
+}
+
+func (gr *GomuksRPC) GetCommandDefinitions(ctx context.Context) ([]*cmdschema.EventContent, error) {
+	return executeRequest(gr, ctx, jsoncmd.GetCommandDefinitions, nil)
 }

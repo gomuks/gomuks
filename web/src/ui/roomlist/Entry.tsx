@@ -18,10 +18,11 @@ import { getRoomAvatarThumbnailURL } from "@/api/media.ts"
 import { RoomListEntry, useRoomMember } from "@/api/statestore"
 import type { MemDBEvent, MemberEventContent } from "@/api/types"
 import useContentVisibility from "@/util/contentvisibility.ts"
+import { formatPreviewTime, newSafeDate } from "@/util/datetime.ts"
 import { getDisplayname } from "@/util/validation.ts"
 import ClientContext from "../ClientContext.ts"
 import MainScreenContext from "../MainScreenContext.ts"
-import { RoomMenu, getModalStyleFromMouse } from "../menu"
+import { MenuPositioner, RoomMenu } from "../menu"
 import { ModalContext } from "../modal"
 import UnreadCount from "./UnreadCount.tsx"
 
@@ -36,18 +37,15 @@ function getPreviewText(evt?: MemDBEvent, senderMemberEvt?: MemDBEvent | null): 
 	if (!evt) {
 		return ["", null]
 	}
-	if ((evt.type === "m.room.message" || evt.type === "m.sticker") && typeof evt.content.body === "string") {
+	const previewText = evt.local_content?.preview_text
+	if (previewText) {
 		// eslint-disable-next-line react-hooks/rules-of-hooks
 		const client = use(ClientContext)!
 		const displayname = evt.sender === client.userID
 			? "You"
 			: getDisplayname(evt.sender, senderMemberEvt?.content as MemberEventContent)
-		let previewText = evt.content.body
-		if (evt.content.formatted_body?.includes?.("data-mx-spoiler")) {
-			previewText = "<message contains spoilers>"
-		}
 		return [
-			`${displayname}: ${evt.content.body}`,
+			`${displayname}: ${previewText}`,
 			<>
 				<span className="bidi-isolate">
 					{displayname.length > 16 ? displayname.slice(0, 12) + "…" : displayname}
@@ -62,19 +60,18 @@ function renderEntry(room: RoomListEntry, hideAvatar: boolean | undefined, previ
 	const [previewText, croppedPreviewText] = getPreviewText(room.preview_event, previewSender)
 
 	return <>
-		<div className="room-entry-left">
-			<img
-				loading="lazy"
-				className="avatar room-avatar"
-				src={getRoomAvatarThumbnailURL(room, undefined, hideAvatar)}
-				alt=""
-			/>
-		</div>
-		<div className="room-entry-right">
-			<div className="room-name">{room.name}</div>
-			{previewText && <div className="message-preview" title={previewText}>{croppedPreviewText}</div>}
-		</div>
-		<UnreadCount counts={room} />
+		<img
+			loading="lazy"
+			className="avatar room-avatar"
+			src={getRoomAvatarThumbnailURL(room, undefined, hideAvatar)}
+			alt=""
+		/>
+		<div className="room-name">{room.name}</div>
+		{room.preview_event ? <div className="room-entry-timestamp">
+			{formatPreviewTime(newSafeDate(room.preview_event?.timestamp))}
+		</div> : null}
+		{previewText && <div className="message-preview" title={previewText}>{croppedPreviewText}</div>}
+		<UnreadCount counts={room} placeholder />
 	</>
 }
 
@@ -96,17 +93,48 @@ const Entry = ({ room, isActive, hidden, hideAvatar }: RoomListEntryProps) => {
 			return
 		}
 		openModal({
-			content: <RoomMenu
+			content: <MenuPositioner
+				x={evt.clientX}
+				y={evt.clientY}
+				anchor="click"
+				Child={RoomMenu}
 				room={realRoom}
 				entry={room}
-				style={getModalStyleFromMouse(evt, RoomMenu.height)}
 			/>,
+			noHistory: true,
 		})
 		evt.preventDefault()
 	}
+	const classNames = ["room-entry"]
+	if (isActive) {
+		classNames.push("active")
+	}
+	if (hidden) {
+		classNames.push("hidden")
+	}
+	if (room.favorite_order !== undefined) {
+		classNames.push("favorite")
+	}
+	if (room.low_priority) {
+		classNames.push("low-priority")
+	}
+	if (room.dm_user_id) {
+		classNames.push("direct-chat")
+	}
+	if (room.is_invite) {
+		classNames.push("invite")
+	}
+	if (!room.preview_event) {
+		classNames.push("no-preview")
+	}
+	const hasUnreads = Boolean(room.marked_unread
+		|| room.unread_messages || room.unread_notifications || room.unread_highlights)
+	if (hasUnreads) {
+		classNames.push("has-unreads")
+	}
 	return <div
 		ref={divRef}
-		className={`room-entry ${isActive ? "active" : ""} ${hidden ? "hidden" : ""}`}
+		className={classNames.join(" ")}
 		onClick={mainScreen.clickRoom}
 		onContextMenu={onContextMenu}
 		data-room-id={room.room_id}

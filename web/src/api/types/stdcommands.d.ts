@@ -4,6 +4,7 @@ import type { BotCommandList } from "./mxtypes.ts"
 
 export type CommandName =
 	"meow"
+	| "version"
 	| "join"
 	| "leave"
 	| "invite"
@@ -25,6 +26,8 @@ export type CommandName =
 	| "alias del"
 	| "converttodm"
 	| "converttoroom"
+	| "upgraderoom"
 	| "powerlevel"
+	| "poll"
 
 export default BotCommandList

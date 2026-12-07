@@ -13,7 +13,7 @@
 //
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
-import { JSX, Suspense, lazy, useEffect, useState } from "react"
+import React, { JSX, Suspense, lazy, useEffect, useState } from "react"
 import { GridLoader } from "react-spinners"
 import { RoomStateStore, usePreference } from "@/api/statestore"
 import { RoomType } from "@/api/types"
@@ -27,6 +27,7 @@ import ElementCall from "../widget/ElementCall.tsx"
 import RoomViewHeader from "./RoomViewHeader.tsx"
 import SpaceView from "./SpaceView.tsx"
 import { RoomContext, RoomContextData } from "./roomcontext.ts"
+import UploadIcon from "@/icons/upload.svg?react"
 import "./RoomView.css"
 
 interface RoomViewProps {
@@ -42,6 +43,7 @@ function getViewForRoomType(roomType: RoomType | undefined): JSX.Element | null 
 	case "m.space":
 		return <SpaceView />
 	case "support.feline.policy.lists.msc.v1":
+	case "m.policy":
 		return null // TODO <PolicyListEditor />
 	case "org.matrix.msc3417.call":
 		return <ElementCall />
@@ -60,6 +62,7 @@ const RoomView = ({ room, rightPanelResizeHandle, rightPanel }: RoomViewProps) =
 	const [forceViewType, setForceViewType] = useState<RoomType | null>(null)
 	const settingsViewType = usePreference(null, room, "room_view_type")
 	const [roomContextData] = useState(() => new RoomContextData(room, setForceViewType))
+	const [draggingOver, setDraggingOver] = useState(false)
 	useEffect(() => {
 		if (room.hackyPendingJumpToEventID) {
 			jumpToEvent(roomContextData, room.hackyPendingJumpToEventID)
@@ -78,27 +81,43 @@ const RoomView = ({ room, rightPanelResizeHandle, rightPanel }: RoomViewProps) =
 	useEffect(() => {
 		roomContextData.scrollToBottom()
 	}, [roomContextData, hasRightPanel])
-	const onClick = (evt: React.MouseEvent<HTMLDivElement>) => {
-		if (roomContextData.focusedEventRowID) {
-			roomContextData.setFocusedEventRowID(null)
-			evt.stopPropagation()
-		}
-	}
 	const viewType = forceViewType ?? settingsViewType ?? room.meta.current.creation_content?.type
-	const view = getViewForRoomType(viewType) ?? <>
+	const typedView = getViewForRoomType(viewType)
+	const view = typedView ?? <>
 		<TimelineView/>
 		<MessageComposer/>
 		<TypingNotifications/>
 	</>
+	const onDrop = (evt: React.DragEvent) => {
+		const items = Array.from(evt.dataTransfer?.items ?? [])
+			.map(item => item.kind === "file" ? item.getAsFile() : null)
+			.filter(item => item !== null)
+		if (items.length) {
+			evt.preventDefault()
+			evt.stopPropagation()
+			setDraggingOver(false)
+			roomContextData.openFileUploadModal([items[0]])
+		}
+	}
+	const onDragEnter = (evt: React.DragEvent) => {
+		if (!typedView && evt.dataTransfer?.types.includes("Files")) {
+			setDraggingOver(true)
+		}
+	}
 	return <RoomContext value={roomContextData}>
-		<div className="room-view" onClick={onClick}>
+		<div className="room-view" onDragEnter={onDragEnter}>
 			<ErrorBoundary thing="room header" wrapperClassName="room-header-error">
-				<div className="mobile-event-menu-container" id="mobile-event-menu-container"/>
 				<RoomViewHeader room={room}/>
 			</ErrorBoundary>
 			<ErrorBoundary thing="room timeline" wrapperClassName="room-timeline-error">
 				{view}
 			</ErrorBoundary>
+			{draggingOver ? <div
+				className="file-drop-overlay"
+				onDrop={onDrop}
+				onDragOver={evt => evt.preventDefault()}
+				onDragLeave={() => setDraggingOver(false)}
+			><UploadIcon /></div> : null}
 		</div>
 		{rightPanelResizeHandle}
 		{hasRightPanel ? <RightPanel {...rightPanel}/> : null}

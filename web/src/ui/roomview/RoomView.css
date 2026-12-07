@@ -11,6 +11,7 @@ div.room-view {
 		"autocomplete" 0
 		"input" auto
 		"typing" auto
+		"blank" var(--window-bottom-margin)
 		/ 1fr;
 	contain: strict;
 
@@ -34,31 +35,21 @@ div.room-view {
 			grid-area: header;
 		}
 	}
-}
 
-div.mobile-event-menu-container {
-	overflow: hidden;
-	border-bottom: 1px solid var(--border-color);
+	> div.file-drop-overlay {
+		position: absolute;
+		background: var(--file-drop-background-color);
+		z-index: 10;
+		inset: 0;
 
-	&:empty {
-		display: none;
-	}
-}
+		display: flex;
+		justify-content: center;
+		align-items: center;
 
-div#mobile-event-menu-container {
-	grid-area: header;
-	padding-top: var(--window-top-margin);
-
-	&:not(:empty) + div.room-header {
-		display: none;
-	}
-}
-
-div#mobile-thread-event-menu-container {
-	height: 3.5rem;
-	box-sizing: border-box;
-
-	&:not(:empty) + div.right-panel-header {
-		display: none;
+		> svg {
+			width: 8rem;
+			height: 8rem;
+			pointer-events: none;
+		}
 	}
 }

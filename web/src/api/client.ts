@@ -15,10 +15,15 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import type { MouseEvent } from "react"
 import { CancellablePromise } from "@/util/promise.ts"
+import { getDisplayname } from "@/util/validation.ts"
 import { CachedEventDispatcher, NonNullCachedEventDispatcher } from "../util/eventdispatcher.ts"
+import { getAvatarThumbnailURL, getRoomAvatarURL } from "./media.ts"
 import RPCClient, { SendMessageParams } from "./rpc.ts"
+import SSEClient from "./sseclient.ts"
 import { RoomStateStore, StateStore, WidgetListener, fakeGomuksSender } from "./statestore"
+import { getTabsAPI } from "./tabs.ts"
 import {
+	Capabilities,
 	ClientState,
 	ElementRecentEmoji,
 	EventID,
@@ -51,16 +56,22 @@ export default class Client {
 	#gcInterval: ReturnType<typeof setInterval> | undefined
 	#toDeviceRequested = false
 	passwordCache?: string
+	readonly capabilities = new CachedEventDispatcher<Capabilities>()
+	#capabilitiesRequest?: Promise<Capabilities> | null = null
 
 	constructor(readonly rpc: RPCClient) {
+		this.rpc.getCachedServerTimestamp = () => this.store.serverTimestamp
 		this.rpc.event.listen(this.#handleEvent)
-		this.rpc.connect.listen(() => this.initComplete.emit(false))
+		this.rpc.connect.listen(() => {
+			this.initComplete.emit(false)
+			this.store.clearTyping()
+		})
 		this.store.accountDataSubs.getSubscriber("im.ponies.emote_rooms")(() =>
 			queueMicrotask(() => this.#handleEmoteRoomsChange(true)))
 		this.store.accountDataSubs.getSubscriber("m.image_pack.rooms")(() =>
 			queueMicrotask(() => this.#handleEmoteRoomsChange(false)))
 
-		const notifListener = window.gomuksDesktop?.setNotificationCount
+		const notifListener = getTabsAPI()?.setNotificationCount
 		if (notifListener) {
 			this.store.homeSpace.counts.listen(counts => {
 				if (this.initComplete.current) {
@@ -85,13 +96,19 @@ export default class Client {
 	}
 
 	async #reallyStart(signal: AbortSignal) {
-		if (!await this.rpc.doAuth(signal)) {
+		if (!await this.rpc.tryAuth(signal)) {
 			return
 		}
 		if (signal.aborted) {
 			return
 		}
 		console.log("Successfully authenticated, connecting to websocket")
+		if (this.store.preferences.low_bandwidth && this.rpc instanceof SSEClient) {
+			await this.store.loadCache(signal)
+		}
+		if (signal.aborted) {
+			return
+		}
 		this.rpc.start()
 		this.requestNotificationPermission()
 	}
@@ -142,16 +159,29 @@ export default class Client {
 					return
 				}
 				console.log("Successfully authenticated, connecting to websocket")
+				if (this.store.preferences.low_bandwidth && this.rpc instanceof SSEClient) {
+					await this.store.loadCache(signal)
+				}
+				if (signal.aborted) {
+					return
+				}
 				this.rpc.start()
 				return
 			case "share":
 				try {
-					window.mainScreenContext.setPendingShare(new File(
-						[Uint8Array.fromBase64(evtData.payload)],
-						evtData.name,
-						{ type: evtData.mime_type },
+					const rawFiles = evtData.files ?? ("payload" in evtData ? [evtData] : null)
+					const files = rawFiles?.map(file => new File(
+						[Uint8Array.fromBase64(file.payload)],
+						file.name,
+						{ type: file.mime_type },
 					))
-					console.info("Received share from Android:", evtData.name, evtData.mime_type)
+					console.info("Received share from Android for", evtData.room_id)
+					window.mainScreenContextWaiter.then(() => {
+						window.mainScreenContext.setPendingShare(
+							{ files, text: evtData.text },
+							evtData.room_id,
+						)
+					})
 				} catch (err) {
 					console.error("Failed to process shared file:", err)
 				}
@@ -185,7 +215,7 @@ export default class Client {
 	}
 
 	registerWebPush = (refresh = false) => {
-		if (!this.store.localPreferenceCache.web_push) {
+		if (!this.store.preferences.web_push) {
 			navigator.serviceWorker.getRegistration("pushmuks").then(reg => {
 				if (reg?.active?.scriptURL.endsWith("/pushmuks-sw.js")) {
 					console.debug("Unregistering push service worker")
@@ -248,6 +278,23 @@ export default class Client {
 		})
 	}
 
+	async fetchCapabilities(): Promise<Capabilities> {
+		if (!this.#capabilitiesRequest) {
+			this.#capabilitiesRequest = this.rpc.getCapabilities().then(
+				resp => {
+					this.capabilities.emit(resp.capabilities)
+					return resp.capabilities
+				},
+				err => {
+					console.error("Failed to fetch capabilities", err)
+					this.#capabilitiesRequest = null
+					throw err
+				},
+			)
+		}
+		return this.#capabilitiesRequest
+	}
+
 	registerURIHandler = () => {
 		navigator.registerProtocolHandler("matrix", "#/uri/%s")
 	}
@@ -279,7 +326,9 @@ export default class Client {
 			console.log("Garbage collection completed:", this.store.doGarbageCollection())
 		}, window.gcSettings.interval)
 		return () => {
+			console.log("Stopping client")
 			abort.abort()
+			this.store.closeCache()
 			this.rpc.stop()
 			clearInterval(this.#gcInterval)
 		}
@@ -292,7 +341,11 @@ export default class Client {
 	#handleEvent = (ev: RPCEvent) => {
 		if (ev.command === "client_state") {
 			this.state.emit(ev.data)
-			this.store.userID = ev.data.is_logged_in ? ev.data.user_id : ""
+			const userID = ev.data.is_logged_in ? ev.data.user_id : ""
+			if (userID !== this.store.userID) {
+				this.store.userID = userID
+				this.store.stateCache?.setUserID(userID)
+			}
 			if (ev.data.is_verified) {
 				this.registerWebPush(true)
 			}
@@ -300,6 +353,7 @@ export default class Client {
 			this.syncStatus.emit(ev.data)
 		} else if (ev.command === "init_complete") {
 			this.initComplete.emit(true)
+			this.store.stateCache?.tryFlush()
 		} else if (ev.command === "sync_complete") {
 			this.store.applySync(ev.data)
 		} else if (ev.command === "events_decrypted") {
@@ -379,14 +433,16 @@ export default class Client {
 		)
 	}
 
-	async getRelatedEvents(room: RoomStateStore | RoomID | undefined, eventID: EventID, relationType?: RelationType) {
+	async getRelatedEvents(
+		room: RoomStateStore | RoomID | undefined, eventID: EventID, relationType?: RelationType, eventType?: EventType,
+	) {
 		if (typeof room === "string") {
 			room = this.store.rooms.get(room)
 		}
 		if (!room) {
 			return []
 		}
-		const events = await this.rpc.getRelatedEvents(room.roomID, eventID, relationType)
+		const events = await this.rpc.getRelatedEvents(room.roomID, eventID, relationType, eventType)
 		return events.map(evt => room.getOrApplyEvent(evt))
 	}
 
@@ -406,7 +462,10 @@ export default class Client {
 	} = {}) {
 		const resp = await this.rpc.getMentions(maxTS ?? Date.now(), type, limit, roomID)
 		const output = []
-		for (const evt of resp) {
+		for (const evt of (resp.related_events ?? [])) {
+			this.store.rooms.get(evt.room_id)?.getOrApplyEvent(evt)
+		}
+		for (const evt of resp.events) {
 			const room = this.store.rooms.get(evt.room_id)
 			if (!room) {
 				continue
@@ -423,6 +482,9 @@ export default class Client {
 		return new CancellablePromise((resolve, reject) => {
 			promise.then(resp => {
 				const output = []
+				for (const evt of (resp.related_events ?? [])) {
+					this.store.rooms.get(evt.room_id)?.getOrApplyEvent(evt)
+				}
 				for (const evt of resp.events ?? []) {
 					const room = this.store.rooms.get(evt.room_id)
 					if (!room) {
@@ -475,13 +537,14 @@ export default class Client {
 
 	async sendEvent(
 		roomID: RoomID, type: EventType, content: unknown, disableEncryption: boolean = false,
-	): Promise<void> {
+	): Promise<EventRowID> {
 		const room = this.store.rooms.get(roomID)
 		if (!room) {
 			throw new Error("Room not found")
 		}
 		const dbEvent = await this.rpc.sendEvent(roomID, type, content, disableEncryption)
 		this.handleOutgoingEvent(dbEvent, room)
+		return dbEvent.rowid
 	}
 
 	async sendMessage(params: SendMessageParams): Promise<void> {
@@ -493,10 +556,37 @@ export default class Client {
 		if (dbEvent) {
 			this.handleOutgoingEvent(dbEvent, room)
 		}
+		if (window.gomuksAndroid) {
+			const dmUserID = room.meta.current.dm_user_id
+			const dmUserProfile = dmUserID
+				? room.getStateEvent("m.room.member", dmUserID)
+				: undefined
+			const onlyRealURL = (url?: string) => url?.startsWith("_gomuks/media") ? url : undefined
+			let roomName = room.meta.current.name || "Unnamed room"
+			if (roomName.length > 50) {
+				roomName = roomName.slice(0, 50) + "…"
+			}
+			window.dispatchEvent(new CustomEvent("GomuksWebMessageToAndroid", {
+				detail: {
+					event: "message_sent",
+					room: {
+						id: room.roomID,
+						name: roomName,
+						avatar: onlyRealURL(getRoomAvatarURL(room.meta.current, undefined, true)),
+					},
+					dm_user: dmUserID ? {
+						id: dmUserID,
+						name: getDisplayname(dmUserID, dmUserProfile?.content),
+						avatar: onlyRealURL(getAvatarThumbnailURL(dmUserID, dmUserProfile?.content)),
+					} : undefined,
+					image_auth: this.store.imageAuthToken,
+				},
+			}))
+			console.log("Notified Android about message send")
+		}
 	}
 
 	async subscribeToEmojiPack(pack: RoomStateGUID, subscribe: boolean = true) {
-		const hasNewAccountData = this.store.accountData.has("m.image_pack.rooms")
 		const emoteRooms = (
 			this.store.accountData.get("m.image_pack.rooms")
 			?? this.store.accountData.get("im.ponies.emote_rooms")
@@ -521,7 +611,7 @@ export default class Client {
 		}
 		console.log("Changing subscription state for emoji pack", pack, "to", subscribe)
 		await Promise.all([
-			hasNewAccountData ? this.rpc.setAccountData("m.image_pack.rooms", emoteRooms) : Promise.resolve(),
+			this.rpc.setAccountData("m.image_pack.rooms", emoteRooms),
 			this.rpc.setAccountData("im.ponies.emote_rooms", emoteRooms),
 		])
 	}

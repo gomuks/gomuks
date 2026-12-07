@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/exmaps"
+	"go.mau.fi/util/exslices"
 	"go.mau.fi/util/ptr"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/event"
@@ -237,26 +239,43 @@ func (h *HiClient) processGetRoomState(ctx context.Context, roomID id.RoomID, fe
 				updatedRoom.Avatar = &dmAvatarURL
 			}
 		}
-		roomChanged := updatedRoom.CheckChangesAndCopyInto(room)
-		// TODO dispatch space edge changes if something changed? (fairly unlikely though)
-		err = sdc.Apply(ctx, room, h.DB.SpaceEdge)
+		roomChanged, syncRoomChanged := updatedRoom.CheckChangesAndCopyInto(room)
+		err = sdc.Apply(ctx, room, h.DB.Room, h.DB.SpaceEdge)
 		if err != nil {
 			return err
 		}
-		if roomChanged {
+		if roomChanged || len(sdc.Children) > 0 {
 			// Only set this here so it doesn't unconditionally flag the room as changed
 			updatedRoom.LazyLoadSummary = llSummary
-			err = h.DB.Room.Upsert(ctx, updatedRoom)
+			err = h.DB.Room.Update(ctx, updatedRoom)
 			if err != nil {
 				return fmt.Errorf("failed to save room data: %w", err)
 			}
-			if dispatchEvt {
+			// TODO also dispatch parent spaces? those are usually less important though
+			var spaceEdges map[id.RoomID][]*database.SpaceEdge
+			var topLevelSpaces []id.RoomID
+			if room.GetType() == event.RoomTypeSpace {
+				spaceEdges, err = h.DB.SpaceEdge.GetAll(ctx, room.ID)
+				if err != nil {
+					return fmt.Errorf("failed to get space edges: %w", err)
+				}
+				topLevelSpaces, err = h.DB.SpaceEdge.GetTopLevelIDs(ctx, h.Account.UserID)
+				if err != nil {
+					return fmt.Errorf("failed to get top-level spaces: %w", err)
+				}
+				if _, edgesFound := spaceEdges[room.ID]; !edgesFound {
+					spaceEdges[room.ID] = []*database.SpaceEdge{}
+				}
+			}
+			if dispatchEvt && syncRoomChanged {
 				h.EventHandler(&jsoncmd.SyncComplete{
 					Rooms: map[id.RoomID]*jsoncmd.SyncRoom{
 						roomID: {
 							Meta: room,
 						},
 					},
+					SpaceEdges:     spaceEdges,
+					TopLevelSpaces: topLevelSpaces,
 				})
 			}
 		}
@@ -312,32 +331,59 @@ func (h *HiClient) Paginate(ctx context.Context, roomID id.RoomID, maxTimelineID
 			return nil, err
 		}
 	}
-	resp.RelatedEvents = make([]*database.Event, 0)
-	eventIDs := make([]id.EventID, len(resp.Events))
-	eventMap := make(map[id.EventID]struct{})
-	for i := len(resp.Events) - 1; i >= 0; i-- {
-		evt := resp.Events[i]
-		eventIDs[i] = evt.ID
-		eventMap[evt.ID] = struct{}{}
-		replyTo := evt.GetReplyTo()
-		if replyTo != "" {
-			_, replyToAdded := eventMap[replyTo]
-			if !replyToAdded {
-				dbEvt, err := h.DB.Event.GetByID(ctx, roomID, replyTo)
-				if err != nil {
-					return nil, fmt.Errorf("failed to get reply-to event: %w", err)
-				} else if dbEvt != nil {
-					resp.RelatedEvents = append(resp.RelatedEvents, dbEvt)
-					eventMap[replyTo] = struct{}{}
-				}
-			}
-		}
+	resp.RelatedEvents, err = h.collectRelatedEvents(ctx, resp.Events)
+	if err != nil {
+		return nil, err
 	}
+	eventIDs := exslices.CastFunc(resp.Events, func(from *database.Event) id.EventID {
+		return from.ID
+	})
 	resp.Receipts, err = h.GetReceipts(ctx, roomID, eventIDs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get receipts: %w", err)
 	}
 	return resp, nil
+}
+
+func (h *HiClient) collectRelatedEvents(ctx context.Context, events []*database.Event) ([]*database.Event, error) {
+	relatedEvents := make([]*database.Event, 0)
+	addedEventIDs := make(exmaps.Set[id.EventID], len(events))
+	addedEventRowIDs := make(exmaps.Set[database.EventRowID], len(events))
+	for _, evt := range events {
+		addedEventIDs.Add(evt.ID)
+		addedEventRowIDs.Add(evt.RowID)
+	}
+	for _, evt := range events {
+		if replyTo := evt.GetReplyTo(); replyTo != "" && !addedEventIDs.Has(replyTo) {
+			dbEvt, err := h.DB.Event.GetByID(ctx, evt.RoomID, replyTo)
+			if err != nil {
+				return nil, fmt.Errorf("failed to get reply-to event: %w", err)
+			} else if dbEvt != nil {
+				h.ReprocessExistingEvent(ctx, dbEvt)
+				relatedEvents = append(relatedEvents, dbEvt)
+				addedEventIDs.Add(dbEvt.ID)
+				addedEventRowIDs.Add(dbEvt.RowID)
+			}
+		}
+		if evt.LastEditRowID != 0 && !addedEventRowIDs.Has(evt.LastEditRowID) {
+			targetEvt := evt.LastEditRef
+			if targetEvt == nil {
+				var err error
+				targetEvt, err = h.DB.Event.GetByRowID(ctx, evt.LastEditRowID)
+				if err != nil {
+					return nil, fmt.Errorf("failed to get last edit event: %w", err)
+				} else if targetEvt != nil {
+					h.ReprocessExistingEvent(ctx, targetEvt)
+				}
+			}
+			if targetEvt != nil {
+				relatedEvents = append(relatedEvents, targetEvt)
+				addedEventIDs.Add(targetEvt.ID)
+				addedEventRowIDs.Add(targetEvt.RowID)
+			}
+		}
+	}
+	return relatedEvents, nil
 }
 
 func (h *HiClient) GetReceipts(ctx context.Context, roomID id.RoomID, eventIDs []id.EventID) (map[id.EventID][]*database.Receipt, error) {
@@ -404,6 +450,11 @@ func (h *HiClient) PaginateServer(ctx context.Context, roomID id.RoomID, limit i
 	if err != nil {
 		return nil, fmt.Errorf("failed to get messages from server: %w", err)
 	}
+	zerolog.Ctx(ctx).Debug().
+		Int("event_count", len(resp.Chunk)).
+		Str("start", resp.Start).
+		Str("end", resp.End).
+		Msg("Got pagination response from server")
 	events := make([]*database.Event, len(resp.Chunk))
 	if resp.End == "" {
 		resp.End = database.PrevBatchPaginationComplete
@@ -420,7 +471,7 @@ func (h *HiClient) PaginateServer(ctx context.Context, roomID id.RoomID, limit i
 		}, nil
 	}
 	wakeupSessionRequests := false
-	err = h.DB.DoTxn(ctx, nil, func(ctx context.Context) error {
+	paginationTxn := func(ctx context.Context) error {
 		if err = ctx.Err(); err != nil {
 			return err
 		}
@@ -446,6 +497,10 @@ func (h *HiClient) PaginateServer(ctx context.Context, roomID id.RoomID, limit i
 		}
 		if iOffset >= len(events) {
 			events = events[:0]
+			err = h.DB.Room.SetPrevBatch(ctx, room.ID, resp.End)
+			if err != nil {
+				return fmt.Errorf("failed to set prev_batch: %w", err)
+			}
 			return nil
 		}
 		events = events[:len(events)-iOffset]
@@ -461,10 +516,6 @@ func (h *HiClient) PaginateServer(ctx context.Context, roomID id.RoomID, limit i
 		if err != nil {
 			return fmt.Errorf("failed to fill reaction counts: %w", err)
 		}
-		err = h.DB.Event.FillLastEditRowIDs(ctx, roomID, events)
-		if err != nil {
-			return fmt.Errorf("failed to fill last edit row IDs: %w", err)
-		}
 		err = h.DB.Room.SetPrevBatch(ctx, room.ID, resp.End)
 		if err != nil {
 			return fmt.Errorf("failed to set prev_batch: %w", err)
@@ -478,6 +529,9 @@ func (h *HiClient) PaginateServer(ctx context.Context, roomID id.RoomID, limit i
 			evt.TimelineRowID = tuples[i].Timeline
 		}
 		return nil
+	}
+	err = h.withEventDecryptionLock(ctx, "", false, func(ctx context.Context) error {
+		return h.DB.DoTxn(ctx, nil, paginationTxn)
 	})
 	if err == nil && wakeupSessionRequests {
 		h.WakeupRequestQueue()
@@ -494,6 +548,8 @@ func (h *HiClient) GetEventContext(ctx context.Context, roomID id.RoomID, eventI
 	resp, err := h.Client.Context(ctx, roomID, eventID, filter, limit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get event context: %w", err)
+	} else if resp.Event == nil {
+		return nil, fmt.Errorf("server didn't return response for context request")
 	}
 	wrappedResp := &jsoncmd.EventContextResponse{
 		Start:  resp.Start,
@@ -521,6 +577,18 @@ func (h *HiClient) GetEventContext(ctx context.Context, roomID id.RoomID, eventI
 		if err != nil {
 			return nil, fmt.Errorf("failed to save session request for %s: %w", entry.SessionID, err)
 		}
+	}
+	allEvents := make([]*database.Event, 1, 1+len(resp.EventsBefore)+len(resp.EventsAfter))
+	allEvents[0] = wrappedResp.Event
+	allEvents = append(allEvents, wrappedResp.Before...)
+	allEvents = append(allEvents, wrappedResp.After...)
+	wrappedResp.RelatedEvents, err = h.collectRelatedEvents(ctx, allEvents)
+	if err != nil {
+		return nil, err
+	}
+	err = h.DB.Event.FillReactionCounts(ctx, roomID, allEvents)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fill reaction counts: %w", err)
 	}
 	if len(decryptionQueue) > 0 {
 		h.WakeupRequestQueue()
@@ -576,6 +644,14 @@ func (h *HiClient) PaginateManual(
 	if len(decryptionQueue) > 0 {
 		h.WakeupRequestQueue()
 	}
+	wrappedResp.RelatedEvents, err = h.collectRelatedEvents(ctx, wrappedResp.Events)
+	if err != nil {
+		return nil, err
+	}
+	err = h.DB.Event.FillReactionCounts(ctx, roomID, wrappedResp.Events)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fill reaction counts: %w", err)
+	}
 	return &wrappedResp, nil
 }
 
@@ -609,9 +685,14 @@ func (h *HiClient) SearchLocal(ctx context.Context, params *jsoncmd.SearchParams
 	if len(resp) >= params.Limit {
 		nextBatch = fmt.Sprintf("local_offset:%d", offset+params.Limit)
 	}
+	relatedEvents, err := h.collectRelatedEvents(ctx, resp)
+	if err != nil {
+		return nil, err
+	}
 	return &jsoncmd.ManualPaginationResponse{
-		Events:    resp,
-		NextBatch: nextBatch,
+		Events:        resp,
+		NextBatch:     nextBatch,
+		RelatedEvents: relatedEvents,
 	}, nil
 }
 
@@ -642,13 +723,30 @@ func (h *HiClient) SearchServer(ctx context.Context, params *jsoncmd.SearchServe
 			return nil, fmt.Errorf("failed to process event #%d: %w", i+1, err)
 		}
 	}
+	wrappedResp.RelatedEvents, err = h.collectRelatedEvents(ctx, wrappedResp.Events)
+	if err != nil {
+		return nil, err
+	}
 	return wrappedResp, nil
 }
 
-func (h *HiClient) GetMentions(ctx context.Context, maxTS time.Time, unreadType database.UnreadType, limit int, roomID id.RoomID) ([]*database.Event, error) {
+func (h *HiClient) GetMentions(ctx context.Context, maxTS time.Time, unreadType database.UnreadType, limit int, roomID id.RoomID) (*jsoncmd.GetMentionsResponse, error) {
 	evts, err := h.DB.Event.GetMentions(ctx, maxTS, unreadType, limit, roomID)
+	if err != nil {
+		return nil, err
+	}
+	if evts == nil {
+		evts = []*database.Event{}
+	}
 	for _, evt := range evts {
 		h.ReprocessExistingEvent(ctx, evt)
 	}
-	return evts, err
+	relatedEvents, err := h.collectRelatedEvents(ctx, evts)
+	if err != nil {
+		return nil, err
+	}
+	return &jsoncmd.GetMentionsResponse{
+		Events:        evts,
+		RelatedEvents: relatedEvents,
+	}, nil
 }

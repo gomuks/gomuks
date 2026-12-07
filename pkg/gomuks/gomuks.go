@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -35,9 +36,9 @@ import (
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/dbutil"
 	"go.mau.fi/util/exerrors"
+	"go.mau.fi/util/exsync"
 	"go.mau.fi/util/exzerolog"
 	"go.mau.fi/util/ptr"
-	"golang.org/x/net/http2"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -60,18 +61,24 @@ type Gomuks struct {
 
 	FrontendFS    embed.FS
 	indexWithMeta []byte
+	indexETag     string
 	frontendETag  string
 
 	Config      Config
 	DisableAuth bool
 	DesktopKey  string
 
-	GetDBConfig func() dbutil.PoolConfig
+	GetDBConfig    func() dbutil.PoolConfig
+	LogoutCallback func() error
+
+	initLock             sync.Mutex
+	notificationSyncLock sync.Mutex
 
 	stopOnce sync.Once
 	stopChan chan struct{}
 
 	EventBuffer *EventBuffer
+	execBuffer  *ExecutionBuffer[json.RawMessage, *mautrix.RespError]
 
 	// Maps from temporary MXC URIs from by the media repository for URL
 	// previews to permanent MXC URIs suitable for sending in an inline preview
@@ -87,6 +94,8 @@ func NewGomuks() *Gomuks {
 		temporaryMXCToPermanent:         map[id.ContentURIString]id.ContentURIString{},
 		temporaryMXCToEncryptedFileInfo: map[id.ContentURIString]*event.EncryptedFileInfo{},
 		temporaryMXCToBlurhash:          map[id.ContentURIString]string{},
+
+		execBuffer: NewExecutionBuffer[json.RawMessage, *mautrix.RespError](context.Background()),
 	}
 	gmx.GetDBConfig = func() dbutil.PoolConfig {
 		return dbutil.PoolConfig{
@@ -99,11 +108,11 @@ func NewGomuks() *Gomuks {
 	return gmx
 }
 
-func (gmx *Gomuks) InitDirectories(root string) {
+func (gmx *Gomuks) InitDirectories() {
 	// We need 4 directories: config, data, cache, logs
 	//
 	// 1. If GOMUKS_*_HOME is set, that value is used as the directory.
-	// 2. If GOMUKS_ROOT or the root argument is set, all directories are created under that.
+	// 2. If GOMUKS_ROOT is set, all directories are created under that.
 	// 3. Use system-specific defaults as below
 	//
 	// *nix:
@@ -121,12 +130,7 @@ func (gmx *Gomuks) InitDirectories(root string) {
 	// - Config and Data: $HOME/Library/Application Support/gomuks
 	// - Cache: $HOME/Library/Caches/gomuks
 	// - Logs: $HOME/Library/Logs/gomuks
-	gomuksRoot := ""
-	if root != "" {
-		gomuksRoot = root
-	} else {
-		gomuksRoot = os.Getenv("GOMUKS_ROOT")
-	}
+	gomuksRoot := os.Getenv("GOMUKS_ROOT")
 	gmx.CacheDir = os.Getenv("GOMUKS_CACHE_HOME")
 	gmx.ConfigDir = os.Getenv("GOMUKS_CONFIG_HOME")
 	gmx.DataDir = os.Getenv("GOMUKS_DATA_HOME")
@@ -189,14 +193,19 @@ func (gmx *Gomuks) StartClient() {
 	}
 }
 
-func (gmx *Gomuks) StartClientWithoutExit(ctx context.Context) int {
+func (gmx *Gomuks) initClient() error {
+	gmx.initLock.Lock()
+	defer gmx.initLock.Unlock()
+	if gmx.Client != nil {
+		return nil
+	}
 	hicli.HTMLSanitizerImgSrcTemplate = "_gomuks/media/%s/%s?encrypted=false"
 	rawDB, err := dbutil.NewFromConfig("gomuks", dbutil.Config{
 		PoolConfig: gmx.GetDBConfig(),
 	}, dbutil.ZeroLogger(gmx.Log.With().Str("component", "hicli").Str("db_section", "main").Logger()))
 	if err != nil {
 		gmx.Log.WithLevel(zerolog.FatalLevel).Err(err).Msg("Failed to open database")
-		return 10
+		return err
 	}
 	gmx.Client = hicli.New(
 		rawDB,
@@ -206,29 +215,66 @@ func (gmx *Gomuks) StartClientWithoutExit(ctx context.Context) int {
 		gmx.HandleEvent,
 	)
 	gmx.Client.Client.SyncPresence = ptr.Val(gmx.Config.Matrix.SetPresence)
+	if gmx.Config.Matrix.InitialDeviceDisplayName != "" {
+		gmx.Client.InitialDeviceDisplayName = gmx.Config.Matrix.InitialDeviceDisplayName
+	}
+	if gmx.Config.Matrix.ResettableNetwork {
+		gmx.Client.Client.RequestRetryTrigger = exsync.NewEvent()
+	}
 	gmx.Client.LogoutFunc = gmx.Logout
 	httpClient := gmx.Client.Client.Client
 	if runtime.GOOS == "js" {
 		gmx.Client.Client.UserAgent = ""
 		httpClient.Transport = nil
 	} else {
-		httpClient.Transport.(*http.Transport).ForceAttemptHTTP2 = false
+		transport := httpClient.Transport.(*http.Transport)
 		if !gmx.Config.Matrix.DisableHTTP2 {
-			h2, err := http2.ConfigureTransports(httpClient.Transport.(*http.Transport))
-			if err != nil {
-				gmx.Log.WithLevel(zerolog.FatalLevel).Err(err).Msg("Failed to configure HTTP/2")
-				os.Exit(13)
-			}
-			h2.ReadIdleTimeout = 30 * time.Second
+			transport.ForceAttemptHTTP2 = true
+			transport.HTTP2 = &http.HTTP2Config{SendPingTimeout: 15 * time.Second}
+		} else {
+			transport.ForceAttemptHTTP2 = false
+			transport.HTTP2 = nil
 		}
+		gmx.Client.RequestTimeout = gmx.Config.Matrix.RequestTimeout
+		if gmx.Config.Matrix.InitSyncTimeout > 0 {
+			transport.ResponseHeaderTimeout = gmx.Config.Matrix.InitSyncTimeout
+			httpClient.Timeout = gmx.Config.Matrix.InitSyncTimeout
+		}
+	}
+	gmx.Log.Debug().Msg("Client instance created")
+	return nil
+}
+
+func (gmx *Gomuks) initClientForNotifications(ctx context.Context) error {
+	if err := gmx.initClient(); err != nil {
+		return err
+	}
+	if gmx.Client.Account != nil {
+		return nil
+	}
+	userID, err := gmx.Client.DB.Account.GetFirstUserID(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get first user ID: %w", err)
+	} else if userID == "" {
+		return fmt.Errorf("no user ID stored")
+	}
+	return gmx.Client.Load(ctx, userID)
+}
+
+func (gmx *Gomuks) StartClientWithoutExit(ctx context.Context) int {
+	if err := gmx.initClient(); err != nil {
+		return 10
 	}
 	userID, err := gmx.Client.DB.Account.GetFirstUserID(ctx)
 	if err != nil {
 		gmx.Log.WithLevel(zerolog.FatalLevel).Err(err).Msg("Failed to get first user ID")
 		return 11
 	}
-	err = gmx.Client.Start(ctx, userID, nil)
-	if errors.Is(err, mautrix.MUnknownToken) {
+	err = gmx.Client.Load(ctx, userID)
+	if err == nil {
+		err = gmx.Client.Start(ctx)
+	}
+	if errors.Is(err, mautrix.MUnknownToken) || errors.Is(err, mautrix.ErrOAuthInvalidGrant) {
 		gmx.Log.Err(err).Msg("Failed to start client, logging out")
 		err = gmx.Logout(ctx)
 		if err != nil {
@@ -285,7 +331,7 @@ func (gmx *Gomuks) DirectStop() {
 }
 
 func (gmx *Gomuks) Run() {
-	gmx.InitDirectories("")
+	gmx.InitDirectories()
 	err := gmx.LoadConfig()
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "Failed to load config:", err)

@@ -63,7 +63,8 @@ type PushRegistration struct {
 	Type PushType `json:"type"`
 	// The type-specific data.
 	//
-	// For FCM, this is the FCM token as a string.
+	// For FCM, this is the FCM token as a string, or a JSON object
+	// containing the token and optionally app_id and gateway.
 	// For web push, this is the subscription info as a JSON object
 	// (`endpoint` string and `keys` object with `p256dh` and `auth` strings).
 	Data json.RawMessage `json:"data"`
@@ -87,5 +88,5 @@ func (pe *PushRegistration) sqlVariables() []any {
 	if pe.Expiration.IsZero() {
 		pe.Expiration = jsontime.U(time.Now().Add(7 * 24 * time.Hour))
 	}
-	return []interface{}{pe.DeviceID, pe.Type, unsafeJSONString(pe.Data), dbutil.JSON{Data: &pe.Encryption}, pe.Expiration}
+	return []any{pe.DeviceID, pe.Type, unsafeJSONString(pe.Data), dbutil.JSON{Data: &pe.Encryption}, pe.Expiration}
 }

@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/SherClockHolmes/webpush-go"
 	"github.com/rs/zerolog"
@@ -45,20 +46,30 @@ type Config struct {
 type MatrixConfig struct {
 	DisableHTTP2 bool            `yaml:"disable_http2"`
 	SetPresence  *event.Presence `yaml:"set_presence"`
+
+	InitSyncTimeout   time.Duration `yaml:"init_sync_timeout"`
+	RequestTimeout    time.Duration `yaml:"request_timeout"`
+	ResettableNetwork bool          `yaml:"resettable_network"`
+
+	InitialDeviceDisplayName string `yaml:"initial_device_display_name"`
 }
 
 type PushConfig struct {
-	FCMGateway      string `yaml:"fcm_gateway"`
-	VAPIDPrivateKey string `yaml:"vapid_private_key"`
-	VAPIDPublicKey  string `yaml:"vapid_public_key"`
+	FCMGateway          string   `yaml:"fcm_gateway"`
+	FCMGatewayWhitelist []string `yaml:"fcm_gateway_whitelist"`
+	VAPIDPrivateKey     string   `yaml:"vapid_private_key"`
+	VAPIDPublicKey      string   `yaml:"vapid_public_key"`
 }
 
 type MediaConfig struct {
-	ThumbnailSize int `yaml:"thumbnail_size"`
+	ThumbnailSize int  `yaml:"thumbnail_size"`
+	SharedCache   bool `yaml:"shared_cache"`
 }
 
 type WebConfig struct {
 	ListenAddress   string   `yaml:"listen_address"`
+	TLSCertFile     string   `yaml:"tls_cert_file"`
+	TLSKeyFile      string   `yaml:"tls_key_file"`
 	Username        string   `yaml:"username"`
 	PasswordHash    string   `yaml:"password_hash"`
 	TokenKey        string   `yaml:"token_key"`
@@ -66,6 +77,8 @@ type WebConfig struct {
 	EventBufferSize int      `yaml:"event_buffer_size"`
 	OriginPatterns  []string `yaml:"origin_patterns"`
 	InsecureCookies bool     `yaml:"insecure_cookies"`
+
+	DefaultPreferences map[string]any `yaml:"default_preferences,omitempty"`
 
 	DisableAuthBecauseIWantMyAccountToBeHacked bool `yaml:"disable_auth_because_i_want_my_account_to_be_hacked,omitempty"`
 }
@@ -86,8 +99,10 @@ func makeDefaultConfig() Config {
 			ListenAddress: "localhost:29325",
 		},
 		Matrix: MatrixConfig{
-			DisableHTTP2: false,
-			SetPresence:  ptr.Ptr(event.PresenceOffline),
+			DisableHTTP2:    false,
+			SetPresence:     ptr.Ptr(event.PresenceOffline),
+			InitSyncTimeout: 5 * time.Minute,
+			RequestTimeout:  1 * time.Minute,
 		},
 		Media: MediaConfig{
 			ThumbnailSize: 120,
@@ -166,7 +181,14 @@ func (gmx *Gomuks) LoadConfig() error {
 		changed = true
 	}
 	if gmx.Config.Push.FCMGateway == "" {
-		gmx.Config.Push.FCMGateway = "https://push.gomuks.app"
+		gmx.Config.Push.FCMGateway = "push.gomuks.app"
+		changed = true
+	} else if strings.HasPrefix(gmx.Config.Push.FCMGateway, "https://") {
+		gmx.Config.Push.FCMGateway = strings.TrimPrefix(gmx.Config.Push.FCMGateway, "https://")
+		changed = true
+	}
+	if gmx.Config.Push.FCMGatewayWhitelist == nil {
+		gmx.Config.Push.FCMGatewayWhitelist = []string{"push.gomuks.app"}
 		changed = true
 	}
 	if gmx.Config.Push.VAPIDPrivateKey == "" {

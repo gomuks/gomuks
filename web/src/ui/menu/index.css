@@ -71,10 +71,12 @@ div.context-menu {
 		}
 
 		&:first-child {
-			border-radius: .5rem .5rem 0 0;
+			border-top-left-radius: .5rem;
+			border-top-right-radius: .5rem;
 		}
 		&:last-child {
-			border-radius: 0 0 .5rem .5rem;
+			border-bottom-left-radius: .5rem;
+			border-bottom-right-radius: .5rem;
 		}
 
 		&.redact-button:not(:disabled) {
@@ -82,7 +84,21 @@ div.context-menu {
 		}
 	}
 
-	&.event-context-menu, &.room-list-menu {
+	&.room-list-menu {
+		width: auto;
+	}
+
+	&.event-context-menu {
 		width: 10rem;
+	}
+}
+
+@keyframes modal-grow {
+	from {
+		transform: scale(0.5);
+	}
+
+	to {
+		transform: scale(1);
 	}
 }

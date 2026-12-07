@@ -9,7 +9,9 @@ package jsoncmd
 import (
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/event/cmdschema"
 	"maunium.net/go/mautrix/id"
+	"maunium.net/go/mautrix/oauth"
 
 	"go.mau.fi/gomuks/pkg/hicli/database"
 )
@@ -18,6 +20,14 @@ type Container[T any] struct {
 	Command   Name  `json:"command"`
 	RequestID int64 `json:"request_id"`
 	Data      T     `json:"data"`
+}
+
+func (c *Container[T]) AsAny() *Container[any] {
+	return &Container[any]{
+		Command:   c.Command,
+		RequestID: c.RequestID,
+		Data:      c.Data,
+	}
 }
 
 type Name string
@@ -46,7 +56,9 @@ const (
 	ReqSetProfileField          Name = "set_profile_field"
 	ReqGetMutualRooms           Name = "get_mutual_rooms"
 	ReqTrackUserDevices         Name = "track_user_devices"
+	ReqResetMasterKeyTOFU       Name = "reset_master_key_tofu"
 	ReqGetProfileEncryptionInfo Name = "get_profile_encryption_info"
+	ReqGetOwnDevices            Name = "get_own_devices"
 	ReqGetEvent                 Name = "get_event"
 	ReqGetEventByRowID          Name = "get_event_by_rowid"
 	ReqGetEventContext          Name = "get_event_context"
@@ -71,25 +83,51 @@ const (
 	ReqEnsureGroupSessionShared Name = "ensure_group_session_shared"
 	ReqSendToDevice             Name = "send_to_device"
 	ReqResolveAlias             Name = "resolve_alias"
+	ReqGetLocalAliases          Name = "get_local_aliases"
+	ReqCreateAlias              Name = "create_alias"
+	ReqDeleteAlias              Name = "delete_alias"
+	ReqGetRoomDirectory         Name = "get_room_directory"
+	ReqPublishRoom              Name = "publish_room"
+	ReqGetRoomVisibility        Name = "get_room_visibility"
+	ReqUpgradeRoom              Name = "upgrade_room"
 	ReqRequestOpenIDToken       Name = "request_openid_token"
 	ReqLogout                   Name = "logout"
 	ReqLogin                    Name = "login"
 	ReqLoginCustom              Name = "login_custom"
+	ReqOAuthRegisterClient      Name = "oauth_register_client"
+	ReqOAuthGetAuthorizationURL Name = "oauth_get_authorization_url"
+	ReqOAuthExchangeToken       Name = "oauth_exchange_token"
+	ReqOAuthGenerateDeviceCode  Name = "oauth_generate_device_code"
+	ReqOAuthSimpleDeviceCode    Name = "oauth_simple_device_code"
+	ReqOAuthPollDeviceCode      Name = "oauth_poll_device_code"
 	ReqVerify                   Name = "verify"
 	ReqGenerateRecoveryKey      Name = "generate_recovery_key"
 	ReqResetEncryption          Name = "reset_encryption"
 	ReqDiscoverHomeserver       Name = "discover_homeserver"
 	ReqGetLoginFlows            Name = "get_login_flows"
+	ReqGetVersions              Name = "get_versions"
+	ReqGetCapabilities          Name = "get_capabilities"
 	ReqRegisterPush             Name = "register_push"
+	ReqRegisterHomeserverPush   Name = "register_homeserver_push"
 	ReqListenToDevice           Name = "listen_to_device"
 	ReqGetTurnServers           Name = "get_turn_servers"
+	ReqGetRTCTransports         Name = "get_rtc_transports"
 	ReqGetMediaConfig           Name = "get_media_config"
 	ReqCalculateRoomID          Name = "calculate_room_id"
 	ReqRerequestSession         Name = "rerequest_session"
+	ReqGetCommandDefinitions    Name = "get_command_definitions"
 
-	ReqGetAccountInfo Name = "get_account_info"
-	ReqUploadMedia    Name = "upload_media"
-	ReqExportKeys     Name = "export_keys"
+	ReqRTCLivekitGetToken             Name = "rtc_livekit_get_token"
+	ReqRTCLivekitDelegateDelayedLeave Name = "rtc_livekit_delegate_delayed_leave"
+
+	ReqGetAccountInfo          Name = "get_account_info"
+	ReqUploadMedia             Name = "upload_media"
+	ReqDownloadMedia           Name = "download_media"
+	ReqGetURLPreview           Name = "get_url_preview"
+	ReqExportKeys              Name = "export_keys"
+	ReqPauseSync               Name = "pause_sync"
+	ReqResumeSync              Name = "resume_sync"
+	ReqResetNetworkConnections Name = "reset_network_connections"
 
 	RespError   Name = "error"
 	RespSuccess Name = "response"
@@ -146,7 +184,7 @@ var (
 	// SetTyping starts or stops sending typing notifications in a room.
 	SetTyping = &CommandSpecWithoutResponse[*SetTypingParams]{Name: ReqSetTyping}
 	// GetProfile returns a Matrix user profile from the homeserver.
-	GetProfile = &CommandSpec[*GetProfileParams, *mautrix.RespUserProfile]{Name: ReqGetProfile}
+	GetProfile = &CommandSpec[*GetProfileParams, *GetProfileResponse]{Name: ReqGetProfile}
 	// SetProfileField sets a field in the current user's Matrix profile.
 	SetProfileField = &CommandSpecWithoutResponse[*SetProfileFieldParams]{Name: ReqSetProfileField}
 	// GetMutualRooms returns the list of rooms shared between the current user and another user
@@ -155,8 +193,13 @@ var (
 	// TrackUserDevices start tracking a user’s e2ee device list if it's not already tracked, then returns
 	// encryption info (same result as `get_profile_encryption_info`).
 	TrackUserDevices = &CommandSpec[*GetProfileParams, *ProfileEncryptionInfo]{Name: ReqTrackUserDevices}
+	// ResetMasterKeyTOFU marks a user's changed master key as trusted.
+	// This is NOT meant for user verification, it just flips from untrusted back to trusted-on-first-use.
+	ResetMasterKeyTOFU = &CommandSpec[*ResetMasterKeyTOFUParams, *ProfileEncryptionInfo]{Name: ReqResetMasterKeyTOFU}
 	// GetProfileEncryptionInfo returns the device list and trust state information for a user.
 	GetProfileEncryptionInfo = &CommandSpec[*GetProfileParams, *ProfileEncryptionInfo]{Name: ReqGetProfileEncryptionInfo}
+	// GetOwnDevices returns the current user's full device list and other details.
+	GetOwnDevices = &CommandSpecWithoutRequest[*GetOwnDevicesResponse]{Name: ReqGetOwnDevices}
 	// GetEvent returns a single event in a room. This uses the database if possible,
 	// but will fetch from the homeserver if the event isn't found locally.
 	GetEvent = &CommandSpec[*GetEventParams, *database.Event]{Name: ReqGetEvent}
@@ -178,7 +221,7 @@ var (
 	// GetMentions returns recent events that mention the current user. This will not call the homeserver.
 	// The result is sorted by timestamp in descending order. Sorting by timestamp means the sender could
 	// have faked it, but there's no other cross-room event ordering in Matrix.
-	GetMentions = &CommandSpec[*GetMentionsParams, []*database.Event]{Name: ReqGetMentions}
+	GetMentions = &CommandSpec[*GetMentionsParams, *GetMentionsResponse]{Name: ReqGetMentions}
 	// GetRelatedEvents returns events related to a given event from the database (e.g. reactions,
 	// edits, replies depending on relation type). This will not call the homeserver.
 	GetRelatedEvents = &CommandSpec[*GetRelatedEventsParams, []*database.Event]{Name: ReqGetRelatedEvents}
@@ -210,6 +253,8 @@ var (
 	LeaveRoom = &CommandSpec[*LeaveRoomParams, *mautrix.RespLeaveRoom]{Name: ReqLeaveRoom}
 	// CreateRoom creates a new room.
 	CreateRoom = &CommandSpec[*mautrix.ReqCreateRoom, *mautrix.RespCreateRoom]{Name: ReqCreateRoom}
+	// GetCapabilities fetches the user's capabilities.
+	GetCapabilities = &CommandSpecWithoutRequest[*mautrix.RespCapabilities]{Name: ReqGetCapabilities}
 	// MuteRoom mutes or unmutes a room by manipulating push rules. It returns the previous mute state.
 	MuteRoom = &CommandSpec[*MuteRoomParams, bool]{Name: ReqMuteRoom}
 	// UpdatePushRule is used to create, edit, delete, enable or disable push rules.
@@ -222,6 +267,20 @@ var (
 	SendToDevice = &CommandSpec[*SendToDeviceParams, *mautrix.RespSendToDevice]{Name: ReqSendToDevice}
 	// ResolveAlias resolves a room alias to the ID and list of participating servers.
 	ResolveAlias = &CommandSpec[*ResolveAliasParams, *mautrix.RespAliasResolve]{Name: ReqResolveAlias}
+	// GetLocalAliases gets all local aliases for a specific room.
+	GetLocalAliases = &CommandSpec[*GetLocalAliasesParams, *mautrix.RespAliasList]{Name: ReqGetLocalAliases}
+	// CreateAlias adds a new alias for a room, optionally removing it first if it already exists.
+	CreateAlias = &CommandSpecWithoutResponse[*CreateAliasParams]{Name: ReqCreateAlias}
+	// DeleteAlias removes an alias from a room.
+	DeleteAlias = &CommandSpecWithoutResponse[*DeleteAliasParams]{Name: ReqDeleteAlias}
+	// GetRoomDirectory fetches a public room directory from the homeserver.
+	GetRoomDirectory = &CommandSpec[*mautrix.ReqPublicRooms, *mautrix.RespPublicRooms]{Name: ReqGetRoomDirectory}
+	// PublishRoom publishes or unpublishes a room to the local server's room directory.
+	PublishRoom = &CommandSpecWithoutResponse[*PublishRoomParams]{Name: ReqPublishRoom}
+	// GetRoomVisibility checks whether a room is published in the local server's room directory.
+	GetRoomVisibility = &CommandSpec[*GetRoomVisibilityInDirectoryParams, *RoomVisibilityResponse]{Name: ReqGetRoomVisibility}
+	// UpgradeRoom upgrades a room to a new room version, returning the ID of the replacement room.
+	UpgradeRoom = &CommandSpec[*UpgradeRoomParams, *mautrix.RespUpgradeRoom]{Name: ReqUpgradeRoom}
 	// RequestOpenIDToken returns an OpenID token from the homeserver. OpenID tokens are used to
 	// authenticate with various external services. Widgets also need this method.
 	//
@@ -237,6 +296,30 @@ var (
 	// LoginCustom sends a custom login request. Like the `login` request, this will also dispatch
 	// a `client_state` event after a successful login.
 	LoginCustom = &CommandSpecWithoutResponse[*LoginCustomParams]{Name: ReqLoginCustom}
+	// OAuthRegisterClient registers a new OAuth2 client with the homeserver.
+	// The frontend must persist the returned client ID for the following `oauth_*` calls,
+	// but can forget it after a successful login.
+	OAuthRegisterClient = &CommandSpec[*OAuthRegisterClientParams, *oauth.ClientMetadata]{Name: ReqOAuthRegisterClient}
+	// OAuthGetAuthorizationURL gets the authorization URL for logging into a homeserver with OAuth2.
+	// The frontend must persist the response to pass it into `oauth_exchange_token` after receiving the callback redirect.
+	OAuthGetAuthorizationURL = &CommandSpec[*OAuthGetAuthorizationURLParams, *oauth.AuthorizationCodeResponse]{Name: ReqOAuthGetAuthorizationURL}
+	// OAuthExchangeToken uses an OAuth2 authorization code from a redirect callback to log into the homeserver.
+	// After a successful login, the `client_state` event will be dispatched.
+	// The frontend should use the event rather than the response to this method to update its state.
+	OAuthExchangeToken = &CommandSpecWithoutResponse[*OAuthExchangeTokenParams]{Name: ReqOAuthExchangeToken}
+	// OAuthGenerateDeviceCode generates a device code for logging into a homeserver with OAuth2
+	// in a way that doesn't depend on being able to receive callback redirects over HTTP.
+	// After showing the URL to the user, the frontend should call `oauth_poll_device_code`,
+	// which will block until the login succeeds or times out.
+	OAuthGenerateDeviceCode = &CommandSpec[*OAuthGenerateDeviceCodeParams, *oauth.DeviceCodeResponse]{Name: ReqOAuthGenerateDeviceCode}
+	// OAuthSimpleDeviceCode is a minimal alternative to manually calling `oauth_register_client` + `oauth_generate_device_code`.
+	// It registers a client with default details and generates a device code in one step.
+	// The generated data is cached on the backend, so the frontend can then call `oauth_poll_device_code` with no parameters.
+	OAuthSimpleDeviceCode = &CommandSpec[*OAuthSimpleDeviceCodeParams, *oauth.DeviceCodeResponse]{Name: ReqOAuthSimpleDeviceCode}
+	// OAuthPollDeviceCode polls the homeserver for a device code login.
+	// After a successful login, the `client_state` event will be dispatched.
+	// The frontend should use the event rather than the response to this method to update its state.
+	OAuthPollDeviceCode = &CommandSpecWithoutResponse[*OAuthPollDeviceCodeParams]{Name: ReqOAuthPollDeviceCode}
 	// Verify verifies the session using a recovery key or recovery phrase. Like the `login`
 	// request, this will also dispatch a `client_state` event after successfully verifying.
 	Verify = &CommandSpecWithoutResponse[*VerifyParams]{Name: ReqVerify}
@@ -249,16 +332,25 @@ var (
 	// returns the results.
 	DiscoverHomeserver = &CommandSpec[*DiscoverHomeserverParams, *mautrix.ClientWellKnown]{Name: ReqDiscoverHomeserver}
 	// GetLoginFlows returns the available login flows on the given homeserver.
-	GetLoginFlows = &CommandSpec[*GetLoginFlowsParams, *mautrix.RespLoginFlows]{Name: ReqGetLoginFlows}
+	GetLoginFlows = &CommandSpec[*GetLoginFlowsParams, *LoginFlowsResponse]{Name: ReqGetLoginFlows}
+	// GetVersions returns the spec versions and unstable features supported by the homeserver.
+	GetVersions = &CommandSpecWithoutRequest[*mautrix.RespVersions]{Name: ReqGetVersions}
 	// RegisterPush stores a gomuks-specific pusher in the database. This will not register a
 	// pusher on the homeserver. Push notifications will not work without the gomuks backend
 	// being online.
 	RegisterPush = &CommandSpecWithoutResponse[*database.PushRegistration]{Name: ReqRegisterPush}
+	// RegisterHomeserverPush registers a pusher on the homeserver. This is only meant to be used
+	// when gomuks is embedded as a library. Remote frontends should use `register_push` instead.
+	RegisterHomeserverPush = &CommandSpecWithoutResponse[*mautrix.Pusher]{Name: ReqRegisterHomeserverPush}
 	// ListenToDevice toggles including to-device messages in `sync_complete` events. Only relevant for widgets.
 	// Returns the previous value of the setting.
 	ListenToDevice = &CommandSpec[bool, bool]{Name: ReqListenToDevice}
 	// GetTurnServers returns TURN server credentials from the homeserver.
 	GetTurnServers = &CommandSpecWithoutRequest[*mautrix.RespTurnServer]{Name: ReqGetTurnServers}
+	// GetRTCTransports returns MatrixRTC transports from the homeserver.
+	GetRTCTransports               = &CommandSpecWithoutRequest[*mautrix.RespRTCTransports]{Name: ReqGetRTCTransports}
+	RTCLivekitGetToken             = &CommandSpec[*mautrix.ReqRTCLivekitGetToken, *mautrix.RespRTCLivekitGetToken]{Name: ReqRTCLivekitGetToken}
+	RTCLivekitDelegateDelayedLeave = &CommandSpec[*mautrix.ReqRTCLivekitDelegateDelayedLeave, *mautrix.RespRTCLivekitDelegateDelayedLeave]{Name: ReqRTCLivekitDelegateDelayedLeave}
 	// GetMediaConfig returns the homeserver's media repository configuration (e.g. upload size limit)
 	GetMediaConfig = &CommandSpecWithoutRequest[*mautrix.RespMediaConfig]{Name: ReqGetMediaConfig}
 	// CalculateRoomID calculates a room ID locally from a timestamp and creation content. This is
@@ -267,6 +359,8 @@ var (
 	CalculateRoomID = &CommandSpec[*CalculateRoomIDParams, id.RoomID]{Name: ReqCalculateRoomID}
 	// RerequestSession re-requests a given Megolm session from the key backup and from other devices.
 	RerequestSession = &CommandSpecWithoutResponse[*RerequestSessionParams]{Name: ReqRerequestSession}
+	// GetCommandDefinitions returns the MSC4391 definitions of gomuks' internal commands.
+	GetCommandDefinitions = &CommandSpecWithoutRequest[[]*cmdschema.EventContent]{Name: ReqGetCommandDefinitions}
 )
 
 // FFI-specific command specs
@@ -277,9 +371,24 @@ var (
 	// UploadMedia uploads a file on the local disk to the server and returns the m.room.message to use in `send_message`.
 	// This is only available in the C FFI. HTTP clients must use the /upload API.
 	UploadMedia = &CommandSpec[*UploadMediaParams, *event.MessageEventContent]{Name: ReqUploadMedia}
+	// DownloadMedia downloads a file from the server and returns the file path on the local disk.
+	// This is only available in the C FFI. HTTP clients must use the /download API.
+	DownloadMedia = &CommandSpec[*DownloadMediaParams, *DownloadMediaResponse]{Name: ReqDownloadMedia}
+	// GetURLPreview generates a URL preview for the given URL. This should be used
+	// when sending a message to attach bundled URL previews, not when receiving messages.
+	// This is only available in the C FFI. HTTP clients must use the /url_preview API.
+	GetURLPreview = &CommandSpec[*GetURLPreviewParams, *event.BeeperLinkPreview]{Name: ReqGetURLPreview}
 	// ExportKeys exports megolm room keys and returns the exported file as a string.
 	// This is only available in the C FFI. HTTP clients must use the /keys/export API.
 	ExportKeys = &CommandSpec[*ExportKeysParams, string]{Name: ReqExportKeys}
+	// PauseSync pauses the sync loop. This is only available in the C FFI.
+	PauseSync = &CommandSpecWithoutData{Name: ReqPauseSync}
+	// ResumeSync resumes the sync loop after being paused with pause_sync. This is only available in the C FFI.
+	ResumeSync = &CommandSpecWithoutData{Name: ReqResumeSync}
+	// ResetNetworkConnections resets all network connections. This is only available in the C FFI.
+	// Clients should call this after OS-level network change events to ensure connections don't get stuck.
+	// The resettable_network flag in the config must be set to true for this to work.
+	ResetNetworkConnections = &CommandSpecWithoutData{Name: ReqResetNetworkConnections}
 )
 
 // Backend -> frontend event specs
@@ -330,12 +439,18 @@ var AllNames = []Name{
 	ReqSetProfileField,
 	ReqGetMutualRooms,
 	ReqTrackUserDevices,
+	ReqResetMasterKeyTOFU,
 	ReqGetProfileEncryptionInfo,
+	ReqGetOwnDevices,
 	ReqGetEvent,
+	ReqGetEventByRowID,
 	ReqGetEventContext,
 	ReqPaginateManual,
+	ReqSearchLocal,
+	ReqSearchServer,
 	ReqGetMentions,
 	ReqGetRelatedEvents,
+	ReqGetStickyEvents,
 	ReqGetRoomState,
 	ReqGetSpecificRoomState,
 	ReqGetReceipts,
@@ -346,27 +461,49 @@ var AllNames = []Name{
 	ReqKnockRoom,
 	ReqLeaveRoom,
 	ReqCreateRoom,
+	ReqGetCapabilities,
 	ReqMuteRoom,
+	ReqUpdatePushRule,
 	ReqEnsureGroupSessionShared,
 	ReqSendToDevice,
 	ReqResolveAlias,
+	ReqGetLocalAliases,
+	ReqCreateAlias,
+	ReqDeleteAlias,
+	ReqGetRoomDirectory,
+	ReqPublishRoom,
+	ReqGetRoomVisibility,
+	ReqUpgradeRoom,
 	ReqRequestOpenIDToken,
 	ReqLogout,
 	ReqLogin,
 	ReqLoginCustom,
+	ReqOAuthRegisterClient,
+	ReqOAuthGetAuthorizationURL,
+	ReqOAuthExchangeToken,
+	ReqOAuthGenerateDeviceCode,
+	ReqOAuthPollDeviceCode,
 	ReqVerify,
 	ReqGenerateRecoveryKey,
 	ReqResetEncryption,
 	ReqDiscoverHomeserver,
 	ReqGetLoginFlows,
 	ReqRegisterPush,
+	ReqRegisterHomeserverPush,
 	ReqListenToDevice,
 	ReqGetTurnServers,
 	ReqGetMediaConfig,
 	ReqCalculateRoomID,
 	ReqRerequestSession,
+	ReqGetCommandDefinitions,
 	ReqGetAccountInfo,
 	ReqUploadMedia,
+	ReqDownloadMedia,
+	ReqGetURLPreview,
+	ReqExportKeys,
+	ReqPauseSync,
+	ReqResumeSync,
+	ReqResetNetworkConnections,
 	RespError,
 	RespSuccess,
 	ReqPing,

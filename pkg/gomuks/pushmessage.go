@@ -14,12 +14,13 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//go:build !js
-
 package gomuks
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -44,50 +45,74 @@ type PushNewMessage struct {
 	RoomID     id.RoomID        `json:"room_id"`
 	RoomName   string           `json:"room_name"`
 	RoomAvatar string           `json:"room_avatar,omitempty"`
+	IsDM       bool             `json:"is_dm,omitzero"`
 	Sender     NotificationUser `json:"sender"`
 	Self       NotificationUser `json:"self"`
 
+	PerMessageProfile NotificationUser `json:"per_message_profile,omitzero"`
+
 	Text    string `json:"text"`
 	Image   string `json:"image,omitempty"`
-	Mention bool   `json:"mention,omitempty"`
-	Reply   bool   `json:"reply,omitempty"`
-	Sound   bool   `json:"sound,omitempty"`
+	Mention bool   `json:"mention,omitzero"`
+	Reply   bool   `json:"reply,omitzero"`
+	Sound   bool   `json:"sound,omitzero"`
 }
 
 func (gmx *Gomuks) getFilePath(ctx context.Context, url string) string {
-	unprefixed, ok := strings.CutPrefix(url, "_gomuks/media/")
-	if !ok {
+	mxc := downloadURLPathToMXC(url)
+	if !mxc.IsValid() {
 		return ""
 	}
-	queryIdx := strings.IndexByte(unprefixed, '?')
-	if queryIdx == -1 {
-		return ""
-	}
-	parts := strings.Split(unprefixed[:queryIdx], "/")
-	if len(parts) != 2 {
-		return ""
-	}
-	media, err := gmx.Client.DB.Media.Get(ctx, id.ContentURI{
-		Homeserver: parts[0],
-		FileID:     parts[1],
-	})
+	media, err := gmx.Client.DB.Media.Get(ctx, mxc)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Str("url", url).Msg("Failed to get media for desktop notification")
 	} else if media != nil {
 		if media.ThumbnailHash != nil {
-			return gmx.cacheEntryToPath(media.ThumbnailHash[:])
+			return gmx.CacheEntryToPath(media.ThumbnailHash)
 		} else if media.Hash != nil {
-			return gmx.cacheEntryToPath(media.Hash[:])
+			return gmx.CacheEntryToPath(media.Hash)
 		}
 	}
 	return ""
 }
 
+func downloadURLPathToMXC(url string) (mxc id.ContentURI) {
+	unprefixed, ok := strings.CutPrefix(url, "_gomuks/media/")
+	if !ok {
+		return
+	}
+	queryIdx := strings.IndexByte(unprefixed, '?')
+	if queryIdx == -1 {
+		return
+	}
+	parts := strings.Split(unprefixed[:queryIdx], "/")
+	if len(parts) != 2 {
+		return
+	}
+	return id.ContentURI{
+		Homeserver: parts[0],
+		FileID:     parts[1],
+	}
+}
+
 func (gmx *Gomuks) toDesktopNotification(ctx context.Context, pnm PushNewMessage) PushNewMessage {
 	pnm.RoomAvatar = gmx.getFilePath(ctx, pnm.RoomAvatar)
 	pnm.Sender.Avatar = gmx.getFilePath(ctx, pnm.Sender.Avatar)
+	pnm.PerMessageProfile.Avatar = gmx.getFilePath(ctx, pnm.PerMessageProfile.Avatar)
 	pnm.Self.Avatar = gmx.getFilePath(ctx, pnm.Self.Avatar)
 	pnm.Image = gmx.getFilePath(ctx, pnm.Image)
+	return pnm
+}
+
+func (pnm *PushNewMessage) toFFINotification() *PushNewMessage {
+	if pnm == nil {
+		return nil
+	}
+	pnm.RoomAvatar = downloadURLPathToMXC(pnm.RoomAvatar).String()
+	pnm.Sender.Avatar = downloadURLPathToMXC(pnm.Sender.Avatar).String()
+	pnm.PerMessageProfile.Avatar = downloadURLPathToMXC(pnm.PerMessageProfile.Avatar).String()
+	pnm.Self.Avatar = downloadURLPathToMXC(pnm.Self.Avatar).String()
+	pnm.Image = downloadURLPathToMXC(pnm.Image).String()
 	return pnm
 }
 
@@ -97,7 +122,14 @@ type NotificationUser struct {
 	Avatar string    `json:"avatar,omitempty"`
 }
 
+func (nu NotificationUser) IsZero() bool {
+	return nu.ID == "" && nu.Name == "" && nu.Avatar == ""
+}
+
 func getAvatarLinkForNotification(name, ident string, uri id.ContentURIString) string {
+	if len(uri) > 255 {
+		return ""
+	}
 	parsed := uri.ParseOrIgnore()
 	if !parsed.IsValid() {
 		return ""
@@ -134,14 +166,13 @@ func (gmx *Gomuks) getNotificationUser(ctx context.Context, roomID id.RoomID, us
 	return
 }
 
-func (gmx *Gomuks) formatPushNotificationMessage(ctx context.Context, notif jsoncmd.SyncNotification) *PushNewMessage {
-	evtType := notif.Event.Type
+func (gmx *Gomuks) formatPushNotificationMessage(ctx context.Context, notif *jsoncmd.SyncNotification) *PushNewMessage {
+	evtType := notif.Event.GetType()
 	rawContent := notif.Event.Content
-	if evtType == event.EventEncrypted.Type {
-		evtType = notif.Event.DecryptedType
+	if notif.Event.Decrypted != nil {
 		rawContent = notif.Event.Decrypted
 	}
-	if evtType != event.EventMessage.Type && evtType != event.EventSticker.Type {
+	if evtType != event.EventMessage && evtType != event.EventSticker {
 		return nil
 	}
 	var content event.MessageEventContent
@@ -152,13 +183,11 @@ func (gmx *Gomuks) formatPushNotificationMessage(ctx context.Context, notif json
 			Msg("Failed to unmarshal message content to format push notification")
 		return nil
 	}
-	if evtType == event.EventSticker.Type {
-		content.MsgType = event.CapMsgSticker
-	}
 	var roomAvatar, image string
+	isDM := ptr.Val(notif.Room.DMUserID) != ""
 	if notif.Room.Avatar != nil {
 		avatarIdent := notif.Room.ID.String()
-		if ptr.Val(notif.Room.DMUserID) != "" {
+		if isDM {
 			avatarIdent = notif.Room.DMUserID.String()
 		}
 		roomAvatar = getAvatarLinkForNotification(ptr.Val(notif.Room.Name), avatarIdent, notif.Room.Avatar.CUString())
@@ -170,32 +199,7 @@ func (gmx *Gomuks) formatPushNotificationMessage(ctx context.Context, notif json
 	if len(roomName) > 50 {
 		roomName = roomName[:50] + "…"
 	}
-	text := content.Body
-	if len(text) > 400 {
-		text = text[:350] + "[…]"
-	}
-	if content.MsgType.IsMedia() && (text == "" || content.FileName == "" || content.FileName == content.Body) {
-		switch content.MsgType {
-		case event.MsgImage:
-			text = "Sent an image"
-		case event.CapMsgSticker:
-			text = "Sent a sticker"
-		case event.MsgAudio:
-			if content.MSC3245Voice != nil {
-				text = "Sent a voice message"
-			} else {
-				text = "Sent an audio file"
-			}
-		case event.MsgVideo:
-			text = "Sent a video"
-		case event.MsgFile:
-			text = "Sent a file"
-			if content.GetFileName() != "" {
-				text += ": " + content.GetFileName()
-			}
-		}
-	}
-	if content.MsgType == event.MsgImage || evtType == event.EventSticker.Type {
+	if content.MsgType == event.MsgImage || evtType == event.EventSticker {
 		if content.File != nil && content.File.URL != "" {
 			parsed := content.File.URL.ParseOrIgnore()
 			if len(content.File.URL) < 255 && parsed.IsValid() {
@@ -208,6 +212,24 @@ func (gmx *Gomuks) formatPushNotificationMessage(ctx context.Context, notif json
 			}
 		}
 	}
+	senderUser := gmx.getNotificationUser(ctx, notif.Room.ID, notif.Event.Sender)
+	var pmp NotificationUser
+	if content.BeeperPerMessageProfile != nil {
+		name := cmp.Or(content.BeeperPerMessageProfile.Displayname, senderUser.Name)
+		ident := cmp.Or(content.BeeperPerMessageProfile.ID, notif.Event.Sender.String())
+		pmp = NotificationUser{
+			ID:     id.UserID(ident),
+			Name:   name,
+			Avatar: getAvatarLinkForNotification(name, ident, ptr.Val(content.BeeperPerMessageProfile.AvatarURL)),
+		}
+		if len(pmp.ID) > 255 {
+			idHash := sha256.Sum256([]byte(pmp.ID))
+			pmp.ID = id.UserID(hex.EncodeToString(idHash[:]))
+		}
+		if len(pmp.Name) > 50 {
+			pmp.Name = pmp.Name[:50] + "…"
+		}
+	}
 	return &PushNewMessage{
 		Timestamp:  notif.Event.Timestamp,
 		EventID:    notif.Event.ID,
@@ -216,10 +238,13 @@ func (gmx *Gomuks) formatPushNotificationMessage(ctx context.Context, notif json
 		RoomID:     notif.Room.ID,
 		RoomName:   roomName,
 		RoomAvatar: roomAvatar,
-		Sender:     gmx.getNotificationUser(ctx, notif.Room.ID, notif.Event.Sender),
+		IsDM:       isDM,
+		Sender:     senderUser,
 		Self:       gmx.getNotificationUser(ctx, notif.Room.ID, gmx.Client.Account.UserID),
 
-		Text:    text,
+		PerMessageProfile: pmp,
+
+		Text:    notif.Event.LocalContent.PreviewText,
 		Image:   image,
 		Mention: content.Mentions.Has(gmx.Client.Account.UserID),
 		Reply:   content.RelatesTo.GetNonFallbackReplyTo() != "",

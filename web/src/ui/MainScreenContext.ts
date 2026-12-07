@@ -26,7 +26,14 @@ export interface SetActiveRoomExtra {
 	openEventID?: string | null,
 }
 
+export interface PendingShare {
+	files?: File[]
+	text?: string
+}
+
 export interface MainScreenContextFields {
+	isReal: boolean
+
 	setActiveRoom: (roomID: RoomID | null, extra?: SetActiveRoomExtra) => void
 	setSpace: (space: RoomListFilter | null, pushState?: boolean) => void
 	clickRoom: (evt: React.MouseEvent) => void
@@ -35,12 +42,15 @@ export interface MainScreenContextFields {
 	setRightPanel: (props: RightPanelProps) => void
 	closeRightPanel: () => void
 	clickRightPanelOpener: (evt: React.MouseEvent) => void
+	get currentRightPanel(): RightPanelProps | null
 
-	setPendingShare: (file: File | null) => void
-	pendingShare: File | null
+	setPendingShare: (file: PendingShare | null, room_id?: RoomID | null) => void
+	pendingShare: PendingShare | null
 }
 
 const stubContext = {
+	isReal: false,
+
 	get setActiveRoom(): never {
 		throw new Error("MainScreenContext used outside main screen")
 	},
@@ -59,6 +69,9 @@ const stubContext = {
 	get closeRightPanel(): never {
 		throw new Error("MainScreenContext used outside main screen")
 	},
+	get currentRightPanel(): never {
+		throw new Error("MainScreenContext used outside main screen")
+	},
 	get clickRightPanelOpener(): never {
 		throw new Error("MainScreenContext used outside main screen")
 	},
@@ -72,5 +85,8 @@ const stubContext = {
 
 const MainScreenContext = createContext<MainScreenContextFields>(stubContext)
 window.mainScreenContext = stubContext
+window.mainScreenContextWaiter = new Promise<void>((resolve) => {
+	window.mainScreenContextResolve = resolve
+})
 
 export default MainScreenContext

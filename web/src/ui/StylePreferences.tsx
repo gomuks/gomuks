@@ -16,6 +16,7 @@
 import React, { useEffect, useInsertionEffect } from "react"
 import type Client from "@/api/client.ts"
 import { RoomStateStore, usePreferences } from "@/api/statestore"
+import { isPWA } from "@/util/ismobile.ts"
 
 interface StylePreferencesProps {
 	client: Client
@@ -111,6 +112,45 @@ const StylePreferences = ({ client, activeRoom }: StylePreferencesProps) => {
 			display: none;
 		}
 	`, [preferences.show_inline_images])
+	useStyle(() => preferences.room_list_style === "compact" ? css`
+		div.room-entry {
+			--room-list-entry-height: 2rem;
+			--room-avatar-size: 1.75rem;
+			--room-avatar-margin: .25rem;
+
+			grid-template:
+				"avatar name    unreads" 1fr
+				/ auto  1fr     auto;
+
+			> div.message-preview {
+				display: none;
+			}
+
+			> div.room-entry-unreads {
+				grid-area: unreads;
+			}
+
+			> div.room-name {
+				align-self: center;
+				grid-row-end: preview;
+			}
+		}
+	` : preferences.room_list_style === "spacious" ? css`
+		div.room-entry {
+			--room-list-entry-height: 3.5rem;
+			--room-avatar-size: 3rem;
+			--room-entry-line-height: 1.25;
+
+			> div.room-entry-timestamp {
+				display: block;
+			}
+
+			&:not(.no-preview) > div.room-entry-unreads {
+				grid-row-start: unreads;
+				align-self: start;
+			}
+		}
+	` : null, [preferences.room_list_style])
 	useAsyncStyle(() => preferences.code_block_theme === "auto" ? `
 		@import url("_gomuks/codeblock/github.css") (prefers-color-scheme: light);
 		@import url("_gomuks/codeblock/github-dark.css") (prefers-color-scheme: dark);
@@ -125,9 +165,21 @@ const StylePreferences = ({ client, activeRoom }: StylePreferencesProps) => {
 	useEffect(() => {
 		favicon.href = preferences.favicon
 	}, [preferences.favicon])
+	useEffect(() => {
+		if (isPWA) {
+			themeColorLight.content = preferences.theme_color_light
+		}
+	}, [preferences.theme_color_light])
+	useEffect(() => {
+		if (isPWA) {
+			themeColorDark.content = preferences.theme_color_dark
+		}
+	}, [preferences.theme_color_dark])
 	return null
 }
 
 const favicon = document.getElementById("favicon") as HTMLLinkElement
+const themeColorLight = document.getElementById("theme-color-light") as HTMLMetaElement
+const themeColorDark = document.getElementById("theme-color-dark") as HTMLMetaElement
 
 export default React.memo(StylePreferences)

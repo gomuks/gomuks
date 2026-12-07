@@ -17,13 +17,17 @@ import (
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
+	"go.mau.fi/util/exgjson"
 	"go.mau.fi/util/exstrings"
+	"go.mau.fi/util/random"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/format"
 	"maunium.net/go/mautrix/id"
 
 	"go.mau.fi/gomuks/pkg/hicli/cmdspec"
 	"go.mau.fi/gomuks/pkg/hicli/database"
+	"go.mau.fi/gomuks/version"
 )
 
 func (h *HiClient) ProcessCommand(
@@ -41,6 +45,8 @@ func (h *HiClient) ProcessCommand(
 		responseText = h.handleCmdDiscardSession(ctx, roomID)
 	case cmdspec.Meow:
 		responseText = "Meow " + gjson.GetBytes(cmd.Arguments, "meow").Str
+	case cmdspec.Version:
+		responseHTML = format.RenderMarkdown(version.Gomuks.MarkdownDescription(), true, false).FormattedBody
 	case cmdspec.Invite:
 		responseText, retErr = callWithParsedArgs(ctx, roomID, cmd.Arguments, relatesTo, h.handleCmdInvite)
 	case cmdspec.Kick:
@@ -81,6 +87,8 @@ func (h *HiClient) ProcessCommand(
 		responseText = h.handleCmdConvertToRoom(ctx, roomID)
 	case cmdspec.PowerLevel:
 		responseText, retErr = callWithParsedArgs(ctx, roomID, cmd.Arguments, relatesTo, h.handleCmdPowerLevel)
+	case cmdspec.Poll:
+		return callWithParsedArgs(ctx, roomID, cmd.Arguments, relatesTo, h.handleCmdPoll)
 	default:
 		responseHTML = fmt.Sprintf("Unknown command <code>%s</code>", html.EscapeString(cmd.Command))
 	}
@@ -158,18 +166,22 @@ func (h *HiClient) handleCmdBan(ctx context.Context, roomID id.RoomID, args invi
 }
 
 type joinArgs struct {
-	RoomReference string `json:"room_reference"`
-	Reason        string `json:"reason"`
+	RoomReference string   `json:"room_reference"`
+	Reason        string   `json:"reason"`
+	Via           []string `json:"via"`
 }
 
 func (h *HiClient) handleCmdJoin(ctx context.Context, _ id.RoomID, args joinArgs, _ *event.RelatesTo) string {
 	roomRef := args.RoomReference
 	req := &mautrix.ReqJoinRoom{
 		Reason: args.Reason,
+		Via:    args.Via,
 	}
 	if url, _ := id.ParseMatrixURIOrMatrixToURL(roomRef); url != nil {
 		roomRef = url.PrimaryIdentifier()
-		req.Via = url.Via
+		if len(url.Via) > 0 {
+			req.Via = url.Via
+		}
 	}
 	if len(roomRef) == 0 || (roomRef[0] != '!' && roomRef[0] != '#') {
 		return "Input is not a room ID or alias"
@@ -302,18 +314,25 @@ type rawArguments struct {
 	JSON      string  `json:"json"`
 }
 
-func (h *HiClient) handleCmdRaw(ctx context.Context, roomID id.RoomID, args rawArguments, _ *event.RelatesTo) *database.Event {
-	return h.handleCmdRawInternal(ctx, roomID, args, false)
+func (h *HiClient) handleCmdRaw(ctx context.Context, roomID id.RoomID, args rawArguments, rel *event.RelatesTo) *database.Event {
+	return h.handleCmdRawInternal(ctx, roomID, args, false, rel)
 }
 
-func (h *HiClient) handleCmdUnencryptedRaw(ctx context.Context, roomID id.RoomID, args rawArguments, _ *event.RelatesTo) *database.Event {
-	return h.handleCmdRawInternal(ctx, roomID, args, true)
+func (h *HiClient) handleCmdUnencryptedRaw(ctx context.Context, roomID id.RoomID, args rawArguments, rel *event.RelatesTo) *database.Event {
+	return h.handleCmdRawInternal(ctx, roomID, args, true, rel)
 }
 
-func (h *HiClient) handleCmdRawInternal(ctx context.Context, roomID id.RoomID, args rawArguments, unencrypted bool) *database.Event {
+func (h *HiClient) handleCmdRawInternal(ctx context.Context, roomID id.RoomID, args rawArguments, unencrypted bool, rel *event.RelatesTo) *database.Event {
 	jsonData := json.RawMessage(exstrings.UnsafeBytes(args.JSON))
 	if !json.Valid(jsonData) {
 		return database.MakeFakeEvent(roomID, "Invalid JSON entered")
+	}
+	if rel != nil {
+		var err error
+		jsonData, err = sjson.SetBytes(jsonData, exgjson.Path("m.relates_to"), rel)
+		if err != nil {
+			return database.MakeFakeEvent(roomID, fmt.Sprintf("Failed to add relates_to: %s", html.EscapeString(err.Error())))
+		}
 	}
 	if args.StateKey != nil {
 		_, err := h.SetState(ctx, roomID, event.Type{Type: args.EventType, Class: event.StateEventType}, *args.StateKey, jsonData)
@@ -322,7 +341,7 @@ func (h *HiClient) handleCmdRawInternal(ctx context.Context, roomID id.RoomID, a
 		}
 		return nil
 	} else {
-		evt, err := h.send(ctx, roomID, event.Type{Type: args.EventType}, jsonData, "", unencrypted, false, true, 0)
+		evt, err := h.send(ctx, roomID, event.Type{Type: args.EventType}, jsonData, "", unencrypted, false, 0)
 		if err != nil {
 			return database.MakeFakeEvent(roomID, fmt.Sprintf("Failed to send event: %s", html.EscapeString(err.Error())))
 		}
@@ -455,4 +474,43 @@ func (h *HiClient) handleCmdPowerLevel(ctx context.Context, roomID id.RoomID, ar
 		return fmt.Sprintf("Failed to update power level event: %v", err)
 	}
 	return ""
+}
+
+type pollParams struct {
+	Question      string   `json:"question"`
+	Options       []string `json:"options"`
+	MaxSelections int      `json:"max_selections"`
+}
+
+func (h *HiClient) handleCmdPoll(ctx context.Context, roomID id.RoomID, args pollParams, rel *event.RelatesTo) *database.Event {
+	if len(args.Options) == 0 {
+		return database.MakeFakeEvent(roomID, "Poll must have at least one option")
+	}
+	if args.MaxSelections <= 0 || args.MaxSelections > len(args.Options) {
+		args.MaxSelections = len(args.Options)
+	}
+	content := &event.PollStartEventContent{
+		RelatesTo: rel,
+		PollStart: event.PollStart{
+			Kind:          "org.matrix.msc3381.disclosed",
+			MaxSelections: args.MaxSelections,
+			Question: event.MSC1767Message{
+				Text: args.Question,
+			},
+			Answers: make([]event.PollOption, len(args.Options)),
+		},
+	}
+	for i, option := range args.Options {
+		content.PollStart.Answers[i] = event.PollOption{
+			ID: random.String(8),
+			MSC1767Message: event.MSC1767Message{
+				Text: option,
+			},
+		}
+	}
+	evt, err := h.send(ctx, roomID, event.EventUnstablePollStart, content, "", false, false, 0)
+	if err != nil {
+		return database.MakeFakeEvent(roomID, fmt.Sprintf("Failed to send event: %s", html.EscapeString(err.Error())))
+	}
+	return evt
 }

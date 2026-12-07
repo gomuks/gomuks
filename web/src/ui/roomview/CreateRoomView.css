@@ -38,6 +38,21 @@ form.create-room-view {
 		}
 	}
 
+	div.room-templates {
+		display: flex;
+		align-items: center;
+		grid-column: span 2;
+		> span {
+			margin: 0 .25rem;
+			&:first-of-type {
+				margin-left: 0;
+			}
+		}
+		> button {
+			padding: 0 .25rem;
+		}
+	}
+
 	div.form-fields {
 		display: grid;
 		grid-template-columns: auto 1fr;
@@ -53,6 +68,8 @@ form.create-room-view {
 
 			&#room-create-id {
 				font-family: var(--monospace-font-stack);
+				font-feature-settings: var(--monospace-font-feature-settings);
+				letter-spacing: var(--monospace-letter-spacing);
 			}
 		}
 
@@ -100,6 +117,8 @@ form.create-room-view {
 
 		> input {
 			font-family: var(--monospace-font-stack);
+			font-feature-settings: var(--monospace-font-feature-settings);
+			letter-spacing: var(--monospace-letter-spacing);
 		}
 
 		> input.state-event-type {

@@ -89,7 +89,6 @@ func jsMessageListener(_ js.Value, args []js.Value) any {
 }
 
 func main() {
-	hicli.InitialDeviceDisplayName = "gomuks web"
 	gmx = gomuks.NewGomuks()
 	gmx.Config = gomuks.Config{
 		Logging: zeroconfig.Config{
@@ -97,6 +96,9 @@ func main() {
 				Type: zeroconfig.WriterTypeJS,
 			}},
 			Timestamp: ptr.Ptr(false),
+		},
+		Matrix: gomuks.MatrixConfig{
+			InitialDeviceDisplayName: "gomuks web",
 		},
 	}
 	gmx.GetDBConfig = func() dbutil.PoolConfig {
@@ -106,6 +108,10 @@ func main() {
 			MaxOpenConns: 5,
 			MaxIdleConns: 1,
 		}
+	}
+	gmx.LogoutCallback = func() error {
+		js.Global().Get("sqlite3").Get("meow").Call("clearAndReload")
+		return nil
 	}
 
 	gmx.EventBuffer = gomuks.NewEventBuffer(0)
@@ -127,9 +133,10 @@ func main() {
 	gmx.Log.Info().Msg("Initialization complete")
 	postMessage(jsoncmd.EventClientState, 0, gmx.Client.State())
 	postMessage(jsoncmd.EventSyncStatus, 0, gmx.Client.SyncStatus.Load())
-	if gmx.Client.IsLoggedIn() {
+	if gmx.Client.ShouldSendInitPayload() {
 		ctx := gmx.Log.WithContext(context.Background())
-		for payload := range gmx.Client.GetInitialSync(ctx, 100) {
+		// TODO allow catchup sync?
+		for payload := range gmx.Client.GetInitialSync(ctx, 100, 0) {
 			postMessage(jsoncmd.EventSyncComplete, 0, payload)
 		}
 		postMessage(jsoncmd.EventInitComplete, 0, gmx.Client.SyncStatus.Load())

@@ -3,7 +3,7 @@
 	"private": true,
 	"license": "AGPL-3.0-or-later",
 	"productName": "gomuks-desktop",
-	"version": "26.05.0",
+	"version": "26.11.1",
 	"description": "Electron wrapper for gomuks web and backend",
 	"main": ".vite/build/main.js",
 	"scripts": {
@@ -11,7 +11,7 @@
 		"package": "electron-forge package",
 		"make": "electron-forge make",
 		"publish": "electron-forge publish",
-		"lint": "eslint --ext .ts,.tsx ."
+		"lint": "eslint ."
 	},
 	"keywords": [],
 	"author": {
@@ -28,18 +28,24 @@
 		"@electron-forge/plugin-fuses": "^7.11.1",
 		"@electron-forge/plugin-vite": "^7.11.1",
 		"@electron/fuses": "^1.8.0",
+		"@eslint/js": "^10.0.1",
 		"@types/electron-squirrel-startup": "^1.0.2",
-		"electron": "42.4.0",
+		"electron": "45.6.1",
+		"eslint": "^10.9.1",
+		"eslint-plugin-import-x": "^4.17.1",
+		"eslint-plugin-react-hooks": "^7.0.1",
+		"eslint-plugin-react-refresh": "^0.5.2",
 		"typescript": "^6.0.2",
+		"typescript-eslint": "^8.7.0",
 		"vite": "^8.0.5"
 	},
 	"dependencies": {
-		"electron-context-menu": "^4.1.2",
-		"electron-dl": "^4.0.0",
+		"electron-context-menu": "^5.0.0",
+		"electron-dl": "^5.0.0",
 		"electron-squirrel-startup": "^1.0.1",
 		"update-electron-app": "^3.2.0"
 	},
 	"overrides": {
-		"yauzl": "3.3.2"
+		"extract-zip": "npm:@electron-internal/extract-zip@1.0.3"
 	}
 }

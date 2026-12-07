@@ -13,6 +13,7 @@
 //
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
+import { isMobileDevice, isPWA } from "@/util/ismobile.ts"
 import type { ContentURI, RoomType } from "../../types"
 import { Preference, anyContext, anyGlobalContext, globalDeviceSpecific, roomSpecific } from "./types.ts"
 
@@ -168,6 +169,12 @@ export const preferences = {
 		allowedContexts: anyContext,
 		defaultValue: true,
 	}),
+	hide_fingerprint: new Preference<boolean>({
+		displayName: "Hide fingerprint",
+		description: "Avoid sending data that's easily fingerprintable",
+		allowedContexts: anyContext,
+		defaultValue: false,
+	}),
 	map_provider: new Preference<MapProvider>({
 		displayName: "Map provider",
 		description: "The map provider to use for location messages.",
@@ -213,13 +220,13 @@ export const preferences = {
 		displayName: "Right-click menu on messages",
 		description: "Show a context menu when right-clicking on messages.",
 		allowedContexts: anyContext,
-		defaultValue: true,
+		defaultValue: !isMobileDevice,
 	}),
 	ctrl_enter_send: new Preference<boolean>({
 		displayName: "Use Ctrl+Enter to send",
 		description: "Disable sending on enter and use Ctrl+Enter for sending instead",
 		allowedContexts: anyContext,
-		defaultValue: false,
+		defaultValue: isMobileDevice,
 	}),
 	refocus_input_after_send: new Preference<boolean>({
 		displayName: "Re-focus composer after send",
@@ -233,9 +240,34 @@ export const preferences = {
 		allowedContexts: anyContext,
 		defaultValue: true,
 	}),
+	room_list_preview: new Preference<boolean>({
+		displayName: "Previews in room list",
+		description: "Should the room list have previews of message contents?",
+		allowedContexts: anyContext,
+		defaultValue: true,
+	}),
+	room_list_style: new Preference<string>({
+		displayName: "Room list style",
+		description: "Change how much space room list entries take",
+		allowedContexts: anyGlobalContext,
+		allowedValues: ["compact", "default", "spacious"],
+		defaultValue: "default",
+	}),
 	pin_favorites: new Preference<boolean>({
 		displayName: "Pin favorites to top",
 		description: "Always keep favorited rooms at the top of the room list, ignoring recent activity.",
+		allowedContexts: anyGlobalContext,
+		defaultValue: false,
+	}),
+	pin_low_priority: new Preference<boolean>({
+		displayName: "Pin low priority to bottom",
+		description: "Always keep low priority at the bottom of the room list, ignoring recent activity.",
+		allowedContexts: anyGlobalContext,
+		defaultValue: false,
+	}),
+	mute_low_priority: new Preference<boolean>({
+		displayName: "No unreads in low priority",
+		description: "Disable the unread message counter in low priority rooms. Notifications and highlights are still counted.",
 		allowedContexts: anyGlobalContext,
 		defaultValue: false,
 	}),
@@ -250,6 +282,7 @@ export const preferences = {
 		description: "The mxc:// URI to a custom notification sound.",
 		allowedContexts: anyContext,
 		defaultValue: "sounds/bright.flac",
+		hidden: Boolean(window.gomuksAndroid),
 	}),
 	notification_sound_volume: new Preference<number>({
 		displayName: "Notification sound volume",
@@ -259,24 +292,42 @@ export const preferences = {
 		minValue: 0,
 		maxValue: 100,
 		numberType: "range",
+		hidden: Boolean(window.gomuksAndroid),
 	}),
 	room_window_title: new Preference<string>({
 		displayName: "In-room window title",
 		description: "The title to use for the window when viewing a room. $room will be replaced with the room name",
 		allowedContexts: anyContext,
 		defaultValue: "$room - gomuks web",
+		hidden: Boolean(window.gomuksAndroid),
 	}),
 	window_title: new Preference<string>({
 		displayName: "Default window title",
 		description: "The title to use for the window when not in a room.",
 		allowedContexts: anyGlobalContext,
 		defaultValue: "gomuks web",
+		hidden: Boolean(window.gomuksAndroid),
 	}),
 	favicon: new Preference<string>({
 		displayName: "Favicon",
 		description: "The URL to use for the favicon.",
 		allowedContexts: anyContext,
 		defaultValue: "gomuks.png",
+		hidden: Boolean(window.gomuksAndroid || window.gomuksDesktop),
+	}),
+	theme_color_light: new Preference<string>({
+		displayName: "Light mode title bar color",
+		description: "PWA theme color when in light mode.",
+		allowedContexts: anyGlobalContext,
+		defaultValue: "",
+		hidden: !isPWA,
+	}),
+	theme_color_dark: new Preference<string>({
+		displayName: "Dark mode title bar color",
+		description: "PWA theme color when in dark mode.",
+		allowedContexts: anyGlobalContext,
+		defaultValue: "",
+		hidden: !isPWA,
 	}),
 	room_view_type: new Preference<RoomType | null>({
 		displayName: "Room type override",
@@ -291,14 +342,21 @@ export const preferences = {
 		description: "Whether to enable bandwidth saving features. Refresh to apply changes.",
 		allowedContexts: globalDeviceSpecific,
 		defaultValue: false,
-		hidden: !!window.gomuksDesktop || window.gomuksWebWasm,
+		hidden: Boolean(window.gomuksDesktop?.isEmbedded() || window.gomuksWebWasm),
+	}),
+	server_sent_events: new Preference<boolean>({
+		displayName: "Use SSE",
+		description: "Use server-sent events instead of a websocket. Refresh to apply changes.",
+		allowedContexts: globalDeviceSpecific,
+		defaultValue: false,
+		hidden: Boolean(window.gomuksWebWasm),
 	}),
 	web_push: new Preference<boolean>({
 		displayName: "Web push notifications",
 		description: "Whether to enable web push for background notifications. Refresh to apply changes.",
 		allowedContexts: globalDeviceSpecific,
 		defaultValue: false,
-		hidden: window.gomuksAndroid || !!window.gomuksDesktop || window.gomuksWebWasm,
+		hidden: Boolean(window.gomuksAndroid || window.gomuksDesktop || window.gomuksWebWasm),
 	}),
 } as const
 
@@ -310,4 +368,22 @@ export type Preferences = {
 
 export function isValidPreferenceKey(key: unknown): key is keyof Preferences {
 	return typeof key === "string" && existingPreferenceKeys.has(key)
+}
+
+for (const [key, value] of Object.entries(window.gomuksDefaultConfig ?? {})) {
+	if (key === "gomuks_power_slider" || key === "gomuks_disable_thumbnails") {
+		if (value === true) {
+			localStorage[key] = "true"
+		} else {
+			delete localStorage[key]
+		}
+	} else if (!isValidPreferenceKey(key)) {
+		console.warn("Ignoring unknown default config key", key)
+	} else if (typeof value !== typeof preferences[key].defaultValue) {
+		console.warn("Ignoring default config key with wrong type", key, value)
+	} else {
+		console.info("Applying default config override", key, preferences[key].defaultValue, "->", value)
+		// @ts-expect-error evil mutation of readonly property >:3
+		preferences[key].defaultValue = value
+	}
 }

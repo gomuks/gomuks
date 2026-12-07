@@ -14,6 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import { parseMXC } from "@/util/validation.ts"
+import { fakeGomuksMember } from "./statestore"
 import { ContentURI, RoomID, UserID, UserProfile } from "./types"
 
 export const getMediaURL = (mxc?: string, encrypted: boolean = false): string | undefined => {
@@ -74,9 +75,20 @@ function getFallbackCharacter(from: unknown, idx: number): string {
 	if (!from || typeof from !== "string" || from.length <= idx) {
 		return ""
 	}
+	const origIdx = idx
 	// Array.from appears to be the only way to handle Unicode correctly
-	return Array.from(from.slice(0, (idx + 1) * 2))[idx]?.toUpperCase().toWellFormed() ?? ""
+	const chars = Array.from(from.slice(0, (idx + 1) * 2))
+	while (!chars[idx]?.match(/[\p{L}\p{N}]/u)) {
+		idx++
+		if (idx > 3) {
+			idx = origIdx
+			break
+		}
+	}
+	return chars[idx]?.toUpperCase().toWellFormed() ?? ""
 }
+
+const disableThumbnails = localStorage.gomuks_disable_thumbnails === "true"
 
 export const getAvatarURL = (
 	userID: UserID,
@@ -84,6 +96,9 @@ export const getAvatarURL = (
 	thumbnail = false,
 	forceFallback = false,
 ): string => {
+	if (userID === fakeGomuksMember.sender && content == fakeGomuksMember.content) {
+		return "gomuks.png"
+	}
 	const fallbackCharacter = getFallbackCharacter(content?.displayname, 0) || getFallbackCharacter(userID, 1)
 	const backgroundColor = getUserColor(userID)
 	const [server, mediaID] = parseMXC(content?.avatar_file?.url ?? content?.avatar_url)
@@ -93,7 +108,7 @@ export const getAvatarURL = (
 	const encrypted = !!content?.avatar_file
 	const fallback = `${backgroundColor}:${fallbackCharacter}`
 	const url = `_gomuks/media/${server}/${mediaID}?encrypted=${encrypted}&fallback=${encodeURIComponent(fallback)}`
-	return thumbnail ? `${url}&thumbnail=avatar` : url
+	return thumbnail && !disableThumbnails ? `${url}&thumbnail=avatar` : url
 }
 
 export const getAvatarThumbnailURL = (

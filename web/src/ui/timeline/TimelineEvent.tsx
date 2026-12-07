@@ -13,26 +13,23 @@
 //
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
-import React, { JSX, use, useCallback, useState } from "react"
-import { createPortal } from "react-dom"
-import { getAvatarThumbnailURL, getMediaURL, getUserColorIndex } from "@/api/media.ts"
-import {
-	RoomStateStore,
-	applyPerMessageSender,
-	maybeRedactMemberEvent,
-	useRoomMember,
-} from "@/api/statestore"
+import React, { JSX, use, useRef, useState } from "react"
+import { getAvatarThumbnailURL, getUserColorIndex } from "@/api/media.ts"
+import { RoomStateStore, applyPerMessageSender, maybeRedactMemberEvent, useRoomMember } from "@/api/statestore"
 import { MemDBEvent, URLPreview as URLPreviewType, UnreadType } from "@/api/types"
+import { formatDate, formatFullTime, formatShortTime, newSafeDate } from "@/util/datetime.ts"
 import { displayAsRedacted } from "@/util/displayAsRedacted.ts"
 import { isMobileDevice } from "@/util/ismobile.ts"
 import { getDisplayname, getRelatesTo, getThreadRoot, isEventID, isThread } from "@/util/validation.ts"
 import ClientContext from "../ClientContext.ts"
 import MainScreenContext from "../MainScreenContext.ts"
-import { EventFixedMenu, EventFullMenu, EventHoverMenu, getModalStyleFromMouse } from "../menu"
+import { EventFullMenu, EventHoverMenu, MenuPositioner } from "../menu"
 import { ModalContext, NestableModalContext, modals } from "../modal"
 import { useRoomContext } from "../roomview/roomcontext.ts"
 import URLPreview from "../urlpreview/URLPreview.tsx"
 import { jumpToEventInView } from "../util/jumpToEvent.tsx"
+import { useHorizontalSwipe } from "../util/swipe.ts"
+import EventReactions from "./EventReactions.tsx"
 import ReadReceipts from "./ReadReceipts.tsx"
 import { ReplyBody, ReplyIDBody } from "./ReplyBody.tsx"
 import { ContentErrorBoundary, HiddenEvent, getBodyType, getPerMessageProfile, isSmallEvent } from "./content"
@@ -50,43 +47,7 @@ export interface TimelineEventProps {
 	disableMenu?: boolean
 	smallReplies?: boolean
 	smallThreads?: boolean
-	isFocused?: boolean
 	viewType: TimelineEventViewType
-}
-
-const fullTimeFormatter = new Intl.DateTimeFormat("en-GB", { dateStyle: "full", timeStyle: "medium" })
-const dateFormatter = new Intl.DateTimeFormat("en-GB", { dateStyle: "full" })
-const formatShortTime = (time: Date) =>
-	`${time.getHours().toString().padStart(2, "0")}:${time.getMinutes().toString().padStart(2, "0")}`
-const formatFullTime = (time: Date) => fullTimeFormatter.format(time)
-const formatDate = (time: Date) => dateFormatter.format(time)
-const newSafeDate = (val: number) => {
-	const date = new Date(val)
-	if (isNaN(+date)) {
-		return new Date(0)
-	}
-	return date
-}
-
-interface EventReactionsProps {
-	reactions: Record<string, number>
-	onRereact: (mouseEvt: React.MouseEvent) => void
-}
-
-const EventReactions = ({ reactions, onRereact }: EventReactionsProps) => {
-	const reactionEntries = Object.entries(reactions).filter(([, count]) => count > 0).sort((a, b) => b[1] - a[1])
-	if (reactionEntries.length === 0) {
-		return null
-	}
-	return <div className="event-reactions">
-		{reactionEntries.map(([reaction, count]) =>
-			<div key={reaction} className="reaction" title={reaction} onClick={onRereact}>
-				{reaction.startsWith("mxc://")
-					? <img className="reaction-emoji" src={getMediaURL(reaction)} alt=""/>
-					: <span className="reaction-emoji">{reaction}</span>}
-				<span className="reaction-count">{count}</span>
-			</div>)}
-	</div>
 }
 
 const EventSendStatus = ({ evt }: { evt: MemDBEvent }) => {
@@ -115,7 +76,7 @@ const EventURLPreviews = ({ event, room }: {
 }
 
 const TimelineEvent = ({
-	evt, prevEvt, disableMenu, smallReplies, smallThreads, isFocused, viewType,
+	evt, prevEvt, disableMenu, smallReplies, smallThreads, viewType,
 }: TimelineEventProps) => {
 	const roomCtx = useRoomContext()
 	const client = use(ClientContext)!
@@ -123,8 +84,10 @@ const TimelineEvent = ({
 	const openModal = use(ModalContext)
 	const openNestableModal = use(NestableModalContext)
 	const [forceContextMenuOpen, setForceContextMenuOpen] = useState(false)
+	const isFocused = useRef(false)
+	const eventRef = useRef<HTMLDivElement>(null)
 	const onContextMenu = (mouseEvt: React.MouseEvent) => {
-		if (mouseEvt.shiftKey) {
+		if (mouseEvt.shiftKey || disableMenu) {
 			return
 		}
 		const targetElem = mouseEvt.target as HTMLElement
@@ -139,47 +102,27 @@ const TimelineEvent = ({
 		}
 		mouseEvt.preventDefault()
 		openModal({
-			content: <EventFullMenu
+			content: <MenuPositioner
+				x={mouseEvt.clientX}
+				y={mouseEvt.clientY}
+				anchor="click"
+				Child={EventFullMenu}
 				evt={evt}
 				roomCtx={roomCtx}
-				style={getModalStyleFromMouse(mouseEvt, EventFullMenu.height)}
 			/>,
 		})
 	}
-	const onRereact = useCallback((mouseEvt: React.MouseEvent) => {
-		client.sendEvent(evt.room_id, "m.reaction", {
-			"m.relates_to": {
-				rel_type: "m.annotation",
-				event_id: evt.event_id,
-				key: mouseEvt.currentTarget.getAttribute("title"),
-			},
-		}).catch(err => {
-			console.error("Failed to send reaction", err)
-			window.alert(`Failed to send reaction: ${err}`)
-		})
-	}, [client, evt])
-	const onClick = (mouseEvt: React.MouseEvent) => {
-		const targetElem = mouseEvt.target as HTMLElement
-		if (
-			targetElem.tagName === "A"
-			|| targetElem.tagName === "IMG"
-			|| targetElem.tagName === "VIDEO"
-			|| targetElem.tagName === "SUMMARY"
-		) {
-			return
-		}
-		mouseEvt.preventDefault()
-		mouseEvt.stopPropagation()
-		roomCtx.setFocusedEventRowID(roomCtx.focusedEventRowID === evt.rowid ? null : evt.rowid)
-	}
-	const onClickTimestamp = () => {
-		if (viewType === "pinned" || (viewType === "notifications" && evt.room_id === roomCtx.store.roomID)) {
+	const onClickTimestamp = (mouseEvt: React.MouseEvent) => {
+		if (viewType === "pinned" || (viewType === "notifications" && !roomCtx.isFake)) {
+			mouseEvt.stopPropagation()
 			jumpToEventInView(roomCtx, evt.event_id, document.querySelector("div.room-view"))
 		} else if (viewType === "notifications") {
+			mouseEvt.stopPropagation()
 			mainScreen.setActiveRoom(evt.room_id, { openEventID: evt.event_id })
 		}
 	}
-	const openEditHistory = () => {
+	const openEditHistory = (mouseEvt: React.MouseEvent) => {
+		mouseEvt.stopPropagation()
 		openNestableModal(modals.eventEditHistory(roomCtx, evt))
 	}
 	const perMessageSender = getPerMessageProfile(evt)
@@ -190,17 +133,57 @@ const TimelineEvent = ({
 
 	const eventTS = newSafeDate(evt.timestamp)
 	const editEventTS = evt.last_edit ? newSafeDate(evt.last_edit.timestamp) : null
-	const wrapperClassNames = ["timeline-event"]
-	const isRedacted = displayAsRedacted(evt, memberEvt, roomCtx.store)
-	if (isRedacted) {
-		wrapperClassNames.push("redacted-event")
-	}
+
 	const relatesTo = getRelatesTo(evt)
 	const replyTo = relatesTo?.["m.in_reply_to"]?.event_id
 	const isFallbackReply = relatesTo?.is_falling_back
 	const threadRoot = getThreadRoot(relatesTo)
 	const isSmallThreadMessage = Boolean(threadRoot && smallThreads)
+
+	const [onTouchStart, onTouchMove, onTouchEnd, onTouchCancel] = useHorizontalSwipe({
+		onTrigger: () => {
+			roomCtx.setReplyTo(evt.event_id)
+		},
+		startThreshold: 20,
+		verticalLimit: 10,
+		minTriggerDistance: 60,
+		maxDistance: 90,
+		left: true,
+		enabled: (viewType === "timeline" || viewType === "thread") && !isSmallThreadMessage,
+	})
+	const enableTouchMenu = isMobileDevice && !disableMenu
+	const onClick = (mouseEvt: React.MouseEvent<HTMLDivElement>) => {
+		const targetElem = mouseEvt.target as HTMLElement
+		if (targetElem.closest("a, img, video, summary, iframe, div.media-container, div.location-container.leaflet")) {
+			return
+		}
+
+		mouseEvt.preventDefault()
+		mouseEvt.stopPropagation()
+		isFocused.current = true
+		eventRef.current?.classList.add("focused-event")
+		openModal({
+			content: <MenuPositioner
+				x={mouseEvt.clientX}
+				y={mouseEvt.clientY}
+				anchor="touch"
+				Child={EventFullMenu}
+				evt={evt}
+				roomCtx={roomCtx}
+			/>,
+			onClose: () => {
+				isFocused.current = false
+				eventRef.current?.classList.remove("focused-event")
+			},
+		})
+	}
+
+	const wrapperClassNames = ["timeline-event"]
+	const isRedacted = displayAsRedacted(evt, memberEvt, roomCtx.store)
 	const BodyType = getBodyType(evt, isRedacted, isSmallThreadMessage)
+	if (isRedacted) {
+		wrapperClassNames.push("redacted-event")
+	}
 	if (evt.unread_type & UnreadType.Highlight) {
 		wrapperClassNames.push("highlight")
 	}
@@ -213,12 +196,13 @@ const TimelineEvent = ({
 	if (evt.sender === client.userID) {
 		wrapperClassNames.push("own-event")
 	}
-	const forceContextMenuOnMobile =
-		viewType === "edit-history" || viewType === "context" || viewType === "pinned" || viewType === "notifications"
-	if ((isMobileDevice && !forceContextMenuOnMobile) || disableMenu) {
+	if (enableTouchMenu) {
+		wrapperClassNames.push("mobile-menu")
+	}
+	if (isMobileDevice || disableMenu) {
 		wrapperClassNames.push("no-hover")
 	}
-	if (isFocused) {
+	if (isFocused.current) {
 		wrapperClassNames.push("focused-event")
 	}
 	if (evt.unsigned["io.element.synapse.soft_failed"]) {
@@ -228,7 +212,8 @@ const TimelineEvent = ({
 		wrapperClassNames.push("policy-server-spammy")
 	}
 	let dateSeparator = null
-	const showInitialDateSeparator = viewType === "timeline" || viewType === "thread" || viewType === "context"
+	const showInitialDateSeparator = viewType === "timeline" || viewType === "thread"
+		|| viewType === "context" || viewType === "notifications"
 	const prevEvtDate = prevEvt ? newSafeDate(prevEvt.timestamp) : null
 	if (
 		(showInitialDateSeparator && !prevEvt)
@@ -302,26 +287,36 @@ const TimelineEvent = ({
 		renderAvatar = !smallAvatar
 		smallAvatar = false
 	}
+	if (!replyInMessage && !eventTimeOnly) {
+		wrapperClassNames.push("squishable-content")
+	}
 
 	const fullTime = formatFullTime(eventTS)
 	const shortTime = formatShortTime(eventTS)
+	const renderMemberEventDisplayname = getDisplayname(evt.sender, renderMemberEvtContent)
+	const mainMemberEventDisplayname = getDisplayname(evt.sender, memberEvtContent)
+	const reactions = evt.reactions ? <EventReactions
+		room={roomCtx.store}
+		eventID={evt.event_id}
+		reactions={evt.reactions}
+		ownReactions={evt.own_reactions}
+	/> : null
 	const mainEvent = <div
 		data-event-id={evt.event_id}
 		className={wrapperClassNames.join(" ")}
-		onContextMenu={onContextMenu}
-		onClick={!disableMenu && viewType !== "edit-history" && isMobileDevice && !isSmallThreadMessage
-			? onClick : undefined}
+		onContextMenu={!isMobileDevice ? onContextMenu : undefined}
+		onTouchStart={onTouchStart}
+		onTouchMove={onTouchMove}
+		onTouchEnd={onTouchEnd}
+		onTouchCancel={onTouchCancel}
+		onClick={enableTouchMenu ? onClick : undefined}
+		ref={eventRef}
 	>
-		{!disableMenu && (!isMobileDevice || forceContextMenuOnMobile) && <div
+		{!disableMenu && !isMobileDevice ? <div
 			className={`context-menu-container ${forceContextMenuOpen ? "force-open" : ""}`}
 		>
 			<EventHoverMenu evt={evt} roomCtx={roomCtx} setForceOpen={setForceContextMenuOpen}/>
-		</div>}
-		{isMobileDevice && isFocused && createPortal(
-			<EventFixedMenu evt={evt} roomCtx={roomCtx} />,
-			document.getElementById(roomCtx.threadRoot
-				? "mobile-thread-event-menu-container" : "mobile-event-menu-container")!,
-		)}
+		</div> : null}
 		{replyAboveMessage}
 		{renderAvatar && <div
 			className="sender-avatar"
@@ -344,19 +339,19 @@ const TimelineEvent = ({
 				onClick={perMessageSender ? undefined : roomCtx.appendMentionToComposer}
 				title={perMessageSender ? perMessageSender.id : evt.sender}
 			>
-				{getDisplayname(evt.sender, renderMemberEvtContent)}
+				{renderMemberEventDisplayname}
 			</span>
-			{perMessageSender && <div className="per-message-event-sender">
+			{renderMemberEventDisplayname !== mainMemberEventDisplayname && <>
 				<span className="via">via</span>
 				<span
-					className={`event-sender sender-color-${getUserColorIndex(evt.sender)}`}
+					className={`event-sender original sender-color-${getUserColorIndex(evt.sender)}`}
 					data-target-user={evt.sender}
 					onClick={roomCtx.appendMentionToComposer}
 					title={evt.sender}
 				>
-					{getDisplayname(evt.sender, memberEvtContent)}
+					{mainMemberEventDisplayname}
 				</span>
-			</div>}
+			</>}
 			<span className="event-time" title={fullTime} onClick={onClickTimestamp}>{shortTime}</span>
 		</div> : <div className="event-time-only" onClick={onClickTimestamp}>
 			<span className="event-time" title={fullTime}>{shortTime}</span>
@@ -367,13 +362,16 @@ const TimelineEvent = ({
 			isThread={true}
 			threadRoot={threadRoot}
 			timelineThreadMsg={true}
-			reactions={evt.reactions ? <EventReactions reactions={evt.reactions} onRereact={onRereact} /> : null}
+			reactions={reactions}
 		/> : <div className="event-content">
 			{replyInMessage}
 			<ContentErrorBoundary>
 				<BodyType room={roomCtx.store} sender={memberEvt} event={evt}/>
 				{!isSmallBodyType && !isRedacted && <EventURLPreviews room={roomCtx.store} event={evt}/>}
 			</ContentErrorBoundary>
+			{evt.send_error && evt.send_error !== "not sent" ? <div className="event-send-error">
+				{evt.send_error}
+			</div> : null}
 			{(viewType !== "edit-history" && editEventTS) ? <div
 				className="event-edited"
 				title={`Edited at ${formatFullTime(editEventTS)}`}
@@ -381,7 +379,7 @@ const TimelineEvent = ({
 			>
 				(edited at {formatShortTime(editEventTS)})
 			</div> : null}
-			{evt.reactions ? <EventReactions reactions={evt.reactions} onRereact={onRereact} /> : null}
+			{reactions}
 		</div>}
 		{!evt.event_id.startsWith("~")
 			&& roomCtx.store.preferences.display_read_receipts

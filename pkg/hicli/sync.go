@@ -45,6 +45,14 @@ type syncContext struct {
 	changedDMs    map[id.RoomID]id.UserID
 }
 
+func (sc *syncContext) getChangedDM(roomID id.RoomID) (id.UserID, bool) {
+	if sc == nil || sc.changedDMs == nil {
+		return "", false
+	}
+	userID, ok := sc.changedDMs[roomID]
+	return userID, ok
+}
+
 func (h *HiClient) markSyncErrored(err error, permanent bool) {
 	stat := &jsoncmd.SyncStatus{
 		Type:       jsoncmd.SyncStatusErroring,
@@ -70,7 +78,7 @@ func (h *HiClient) markSyncOK() {
 	}
 }
 
-func (h *HiClient) preProcessSyncResponse(ctx context.Context, resp *mautrix.RespSync, since string) error {
+func (h *HiClient) preProcessSyncResponse(ctx context.Context, resp *mautrix.RespSync) (hasEncrypted bool) {
 	log := zerolog.Ctx(ctx)
 	listenToDevice := h.ToDeviceInSync.Load()
 	var syncTD []*jsoncmd.SyncToDevice
@@ -117,6 +125,14 @@ func (h *HiClient) preProcessSyncResponse(ctx context.Context, resp *mautrix.Res
 			}
 		}
 	}
+	for _, room := range resp.Rooms.Join {
+		for _, evt := range room.Timeline.Events {
+			if evt.Type.Type == event.EventEncrypted.Type {
+				hasEncrypted = true
+				break
+			}
+		}
+	}
 	resp.ToDevice.Events = postponedToDevices
 	if len(syncTD) > 0 {
 		syncCtx, ok := ctx.Value(syncContextKey).(*syncContext)
@@ -126,7 +142,7 @@ func (h *HiClient) preProcessSyncResponse(ctx context.Context, resp *mautrix.Res
 	}
 	h.Crypto.MarkOlmHashSavePoint(ctx)
 
-	return nil
+	return
 }
 
 func (h *HiClient) maybeDiscardOutboundSession(ctx context.Context, newMembership event.Membership, evt *event.Event) bool {
@@ -169,22 +185,26 @@ func (h *HiClient) maybeDiscardOutboundSession(ctx context.Context, newMembershi
 
 func (h *HiClient) postProcessSyncResponse(ctx context.Context, resp *mautrix.RespSync, since string) {
 	h.Crypto.HandleOTKCounts(ctx, &resp.DeviceOTKCount)
-	go h.asyncPostProcessSyncResponse(ctx, resp, since)
+	go h.asyncPostProcessSyncResponse(ctx, resp)
 	syncCtx, ok := ctx.Value(syncContextKey).(*syncContext)
 	if !ok || syncCtx.shouldWakeupRequestQueue {
 		h.WakeupRequestQueue()
 	}
 	if !h.firstSyncReceived {
 		h.firstSyncReceived = true
-		if tp, ok := h.Client.Client.Transport.(*http.Transport); ok {
-			tp.ResponseHeaderTimeout = 60 * time.Second
+		if h.RequestTimeout < 1*time.Minute {
+			h.RequestTimeout = 1 * time.Minute
 		}
-		h.Client.Client.Timeout = 180 * time.Second
+		if tp, ok := h.Client.Client.Transport.(*http.Transport); ok {
+			tp.ResponseHeaderTimeout = h.RequestTimeout
+		}
+		h.Client.Client.Timeout = 3 * h.RequestTimeout
 	}
-	if since == "" {
+	if since == "" || h.sendInitSyncToClients {
+		h.sendInitSyncToClients = false
 		zerolog.Ctx(ctx).Info().Msg("Init sync complete, dispatching chunked room list to clients")
-		for payload := range h.GetInitialSync(ctx, 100) {
-			payload.Since = &since
+		for payload := range h.GetInitialSync(ctx, 100, 0) {
+			payload.Since = ptr.Ptr("")
 			h.EventHandler(payload)
 		}
 		zerolog.Ctx(ctx).Debug().Msg("Finished sending chunked room list to clients after init sync")
@@ -217,7 +237,7 @@ func (h *HiClient) postProcessSyncResponse(ctx context.Context, resp *mautrix.Re
 	}
 }
 
-func (h *HiClient) asyncPostProcessSyncResponse(ctx context.Context, resp *mautrix.RespSync, since string) {
+func (h *HiClient) asyncPostProcessSyncResponse(ctx context.Context, resp *mautrix.RespSync) {
 	for _, evt := range resp.ToDevice.Events {
 		ctx := zerolog.Ctx(ctx).With().
 			Stringer("sender", evt.Sender).
@@ -269,8 +289,10 @@ func (h *HiClient) processSyncResponse(ctx context.Context, resp *mautrix.RespSy
 			if syncCtx != nil {
 				syncCtx.changedDMs = changes
 			}
-		case accountDataPerMessageProfiles:
-			h.perMessageProfiles.Store(nil)
+		case event.AccountDataPerMessageProfiles:
+			_ = evt.Content.ParseRaw(evt.Type)
+			content, _ := evt.Content.Parsed.(*event.PerMessageProfilesEventContent)
+			h.globalPerMessageProfiles.Store(&content)
 		}
 	}
 	if syncCtx != nil {
@@ -303,7 +325,7 @@ func (h *HiClient) processSyncResponse(ctx context.Context, resp *mautrix.RespSy
 				continue
 			}
 			existingRoomData.DMUserID = &newDMUserID
-			err = h.DB.Room.Upsert(ctx, existingRoomData)
+			err = h.DB.Room.Update(ctx, existingRoomData)
 			if err != nil {
 				return fmt.Errorf("failed to update DM user ID for room %s: %w", roomID, err)
 			}
@@ -315,7 +337,7 @@ func (h *HiClient) processSyncResponse(ctx context.Context, resp *mautrix.RespSy
 		}
 	}
 	h.Account.NextBatch = resp.NextBatch
-	err = h.DB.Account.PutNextBatch(ctx, h.Account.UserID, resp.NextBatch)
+	err = h.DB.Account.PutNextBatch(ctx, h.Account.UserID, h.Account.NextBatch)
 	if err != nil {
 		return fmt.Errorf("failed to save next_batch: %w", err)
 	}
@@ -331,9 +353,6 @@ func (h *HiClient) receiptsToList(content *event.ReceiptEventContent) ([]*databa
 				if userID == h.Account.UserID {
 					newOwnReceipts = append(newOwnReceipts, eventID)
 				}
-				if receiptInfo.ThreadID == event.ReadReceiptThreadMain {
-					receiptInfo.ThreadID = ""
-				}
 				receiptList = append(receiptList, &database.Receipt{
 					UserID:      userID,
 					ReceiptType: receiptType,
@@ -348,16 +367,17 @@ func (h *HiClient) receiptsToList(content *event.ReceiptEventContent) ([]*databa
 }
 
 func (h *HiClient) processSyncInvitedRoom(ctx context.Context, roomID id.RoomID, room *mautrix.SyncInvitedRoom) error {
+	state := room.BestState()
 	ir := &database.InvitedRoom{
 		ID:          roomID,
 		CreatedAt:   jsontime.UnixMilliNow(),
-		InviteState: room.State.Events,
+		InviteState: state,
 	}
 	if len(ir.InviteState) == 0 {
 		zerolog.Ctx(ctx).Warn().Stringer("room_id", roomID).Msg("Got invited room with no state, ignoring")
 		return nil
 	}
-	for _, evt := range room.State.Events {
+	for _, evt := range state {
 		if evt.Type == event.StateMember && evt.GetStateKey() == h.Account.UserID.String() && evt.Timestamp != 0 {
 			ir.CreatedAt = jsontime.UM(time.UnixMilli(evt.Timestamp))
 			break
@@ -400,6 +420,12 @@ func (h *HiClient) processSyncJoinedRoom(ctx context.Context, roomID id.RoomID, 
 		accountData[evt.Type], err = h.DB.AccountData.PutRoom(ctx, h.Account.UserID, roomID, evt.Type, evt.Content.VeryRaw)
 		if err != nil {
 			return fmt.Errorf("failed to save account data event %s: %w", evt.Type.Type, err)
+		}
+		switch evt.Type {
+		case event.AccountDataPerMessageProfiles:
+			_ = evt.Content.ParseRaw(evt.Type)
+			content, _ := evt.Content.Parsed.(*event.PerMessageProfilesEventContent)
+			h.roomPerMessageProfiles.Set(roomID, content)
 		}
 	}
 	var receiptsList []*database.Receipt
@@ -497,33 +523,32 @@ func removeReplyFallback(ctx context.Context, evt *event.Event) []byte {
 	return nil
 }
 
-func (h *HiClient) decryptEvent(ctx context.Context, evt *event.Event) (*event.Event, []byte, bool, string, error) {
+func (h *HiClient) decryptEvent(ctx context.Context, evt *event.Event) (*event.Event, []byte, string, error) {
 	err := evt.Content.ParseRaw(evt.Type)
 	if err != nil && !errors.Is(err, event.ErrContentAlreadyParsed) {
-		return nil, nil, false, "", fmt.Errorf("failed to parse content: %w", err)
+		return nil, nil, "", fmt.Errorf("failed to parse content: %w", err)
 	}
 	decrypted, err := h.Crypto.DecryptMegolmEvent(ctx, evt)
 	if err != nil {
-		return nil, nil, false, "", err
+		return nil, nil, "", err
 	}
-	withoutFallback := removeReplyFallback(ctx, decrypted)
-	if withoutFallback != nil {
-		return decrypted, withoutFallback, true, decrypted.Type.Type, nil
+	if h.RemoveFallbacks {
+		withoutFallback := removeReplyFallback(ctx, decrypted)
+		if withoutFallback != nil {
+			return decrypted, withoutFallback, decrypted.Type.Type, nil
+		}
 	}
-	return decrypted, decrypted.Content.VeryRaw, false, decrypted.Type.Type, nil
+	return decrypted, decrypted.Content.VeryRaw, decrypted.Type.Type, nil
 }
 
 func (h *HiClient) decryptEventInto(ctx context.Context, evt *event.Event, dbEvt *database.Event) (*event.Event, error) {
-	decryptedEvt, rawContent, fallbackRemoved, decryptedType, err := h.decryptEvent(ctx, evt)
+	decryptedEvt, rawContent, decryptedType, err := h.decryptEvent(ctx, evt)
 	if err != nil {
 		dbEvt.DecryptionError = err.Error()
 		return nil, err
 	}
 	dbEvt.DecryptionError = ""
 	dbEvt.Decrypted = rawContent
-	if fallbackRemoved {
-		dbEvt.MarkReplyFallbackRemoved()
-	}
 	dbEvt.DecryptedType = decryptedType
 	return decryptedEvt, nil
 }
@@ -580,7 +605,13 @@ func (h *HiClient) cacheMedia(ctx context.Context, evt *event.Event, rowID datab
 			h.addMediaCache(ctx, rowID, content.Info.ThumbnailURL, nil, content.Info.ThumbnailInfo, "")
 		}
 
-		for _, image := range content.BeeperGalleryImages {
+		for _, image := range content.GalleryItems {
+			h.cacheMedia(ctx, &event.Event{
+				Type:    event.EventMessage,
+				Content: event.Content{Parsed: image},
+			}, rowID)
+		}
+		for _, image := range content.UnstableGalleryItems {
 			h.cacheMedia(ctx, &event.Event{
 				Type:    event.EventMessage,
 				Content: event.Content{Parsed: image},
@@ -625,25 +656,82 @@ func (h *HiClient) cacheMedia(ctx context.Context, evt *event.Event, rowID datab
 	}
 }
 
+func (h *HiClient) generatePreviewText(content *event.MessageEventContent) string {
+	text := content.Body
+	if len(text) > 400 {
+		text = text[:350] + " […]"
+	}
+	if strings.Contains(content.FormattedBody, "data-mx-spoiler") {
+		text = "<message contains spoilers>"
+	}
+	if content.MsgType.IsText() && text == "" {
+		text = "<empty message>"
+	}
+	if text == "" || content.FileName == "" || content.FileName == content.Body {
+		switch content.MsgType {
+		case event.MsgImage:
+			text = "Sent an image"
+		case event.MsgAudio:
+			if content.MSC3245Voice != nil {
+				text = "Sent a voice message"
+			} else {
+				text = "Sent an audio file"
+			}
+		case event.MsgVideo:
+			text = "Sent a video"
+		case event.MsgFile:
+			text = "Sent a file"
+			if content.GetFileName() != "" && len(content.GetFileName()) < 100 {
+				text += ": " + content.GetFileName()
+			}
+		case event.MsgUnstableGallery:
+			text = "Sent a gallery"
+		}
+	}
+	return text
+}
+
+func (h *HiClient) calculatePollStartLocalContent(ctx context.Context, dbEvt *database.Event, evt *event.Event) (*database.LocalContent, []id.ContentURI) {
+	content, ok := evt.Content.Parsed.(*event.PollStartEventContent)
+	if !ok {
+		return dbEvt.LocalContent, nil
+	}
+	question := "Poll: " + content.PollStart.Question.GetText()
+	if len(question) > 400 {
+		question = question[:350] + " […]"
+	}
+	return &database.LocalContent{
+		PreviewText: question,
+		HTMLVersion: CurrentHTMLSanitizerVersion,
+		PushRuleID:  dbEvt.LocalContent.GetPushRuleID(),
+	}, nil
+}
+
 func (h *HiClient) calculateLocalContent(ctx context.Context, dbEvt *database.Event, evt *event.Event) (*database.LocalContent, []id.ContentURI) {
-	if evt.Type != event.EventMessage {
-		return nil, nil
+	if evt.Type != event.EventMessage && evt.Type != event.EventSticker && evt.Type != event.EventUnstablePollStart {
+		return dbEvt.LocalContent, nil
 	}
 	_ = evt.Content.ParseRaw(evt.Type)
+	if evt.Type == event.EventUnstablePollStart {
+		return h.calculatePollStartLocalContent(ctx, dbEvt, evt)
+	}
 	content, ok := evt.Content.Parsed.(*event.MessageEventContent)
 	if !ok {
-		return nil, nil
+		return dbEvt.LocalContent, nil
 	}
 	if dbEvt.RelationType == event.RelReplace && content.NewContent != nil {
 		content = content.NewContent
 	}
 	if content != nil {
+		origBody := content.Body
+		content.RemoveReplyFallback()
+		content.RemovePerMessageProfileFallback()
 		var sanitizedHTML, editSource string
 		var wasPlaintext, hasMath, bigEmoji bool
 		var inlineImages []id.ContentURI
-		if content.Format == event.FormatHTML && content.FormattedBody != "" {
+		if content.Format == event.FormatHTML && content.FormattedBody != "" && evt.Type != event.EventSticker {
 			var err error
-			sanitizedHTML, inlineImages, err = sanitizeAndLinkifyHTML(content.FormattedBody)
+			sanitizedHTML, inlineImages, err = sanitizeAndLinkifyHTML(content.FormattedBody, evt.Sender == h.Account.UserID)
 			if err != nil {
 				zerolog.Ctx(ctx).Warn().Err(err).
 					Stringer("event_id", dbEvt.ID).
@@ -675,47 +763,54 @@ func (h *HiClient) calculateLocalContent(ctx context.Context, dbEvt *database.Ev
 				}
 			}
 			if hasSpecialCharacters {
-				var builder strings.Builder
-				builder.Grow(len(content.Body) + builderPreallocBuffer)
-				linkifyAndWriteBytes(&builder, []byte(content.Body))
-				sanitizedHTML = builder.String()
-			} else if len(content.Body) < 100 && emojirunes.IsOnlyEmojis(content.Body) {
+				sanitizedHTML = linkifyPlaintext(content.Body)
+			} else if len(content.Body) < 100 && emojirunes.IsOnlyEmojis(content.Body) && content.MsgType != event.MsgEmote && evt.Type != event.EventSticker {
 				bigEmoji = true
 			}
-			if content.MsgType == event.MsgEmote {
-				editSource = "/me " + content.Body
-			} else if content.MsgType == event.MsgNotice {
-				editSource = "/notice " + content.Body
+			if evt.Sender == h.Account.UserID {
+				if content.MsgType == event.MsgEmote {
+					editSource = "/me " + content.Body
+				} else if content.MsgType == event.MsgNotice {
+					editSource = "/notice " + content.Body
+				} else if content.Body != origBody {
+					// A reply or per-message profile fallback was removed,
+					// so the original body can't be used as a fallback.
+					editSource = content.Body
+				}
 			}
 			wasPlaintext = true
 		}
 		return &database.LocalContent{
-			SanitizedHTML:        sanitizedHTML,
-			HTMLVersion:          CurrentHTMLSanitizerVersion,
-			WasPlaintext:         wasPlaintext,
-			BigEmoji:             bigEmoji,
-			HasMath:              hasMath,
-			EditSource:           editSource,
-			ReplyFallbackRemoved: dbEvt.LocalContent.GetReplyFallbackRemoved(),
-			PushRuleID:           dbEvt.LocalContent.GetPushRuleID(),
+			SanitizedHTML: sanitizedHTML,
+			PreviewText:   h.generatePreviewText(content),
+			HTMLVersion:   CurrentHTMLSanitizerVersion,
+			WasPlaintext:  wasPlaintext,
+			BigEmoji:      bigEmoji,
+			HasMath:       hasMath,
+			EditSource:    editSource,
+			PushRuleID:    dbEvt.LocalContent.GetPushRuleID(),
 		}, inlineImages
 	}
 	return dbEvt.LocalContent, nil
 }
 
-const CurrentHTMLSanitizerVersion = 13
+const CurrentHTMLSanitizerVersion = 17
 
 func (h *HiClient) ReprocessExistingEvent(ctx context.Context, evt *database.Event) {
-	if (evt.Type != event.EventMessage.Type && evt.DecryptedType != event.EventMessage.Type) ||
-		evt.LocalContent == nil || evt.LocalContent.HTMLVersion >= CurrentHTMLSanitizerVersion {
+	evtType := evt.GetType()
+	if (evtType != event.EventMessage && evtType != event.EventSticker && evtType != event.EventUnstablePollStart) ||
+		(evt.LocalContent != nil && evt.LocalContent.HTMLVersion >= CurrentHTMLSanitizerVersion) {
 		return
 	}
+	origVal := evt.LocalContent
 	evt.LocalContent, _ = h.calculateLocalContent(ctx, evt, evt.AsRawMautrix())
-	err := h.DB.Event.UpdateLocalContent(ctx, evt)
-	if err != nil {
-		zerolog.Ctx(ctx).Err(err).
-			Stringer("event_id", evt.ID).
-			Msg("Failed to update local content")
+	if origVal != evt.LocalContent {
+		err := h.DB.Event.UpdateLocalContent(ctx, evt)
+		if err != nil {
+			zerolog.Ctx(ctx).Err(err).
+				Stringer("event_id", evt.ID).
+				Msg("Failed to update local content")
+		}
 	}
 }
 
@@ -756,22 +851,48 @@ func (h *HiClient) processEvent(
 	decryptionQueue map[id.SessionID]*database.SessionRequest,
 	checkDB bool,
 ) (*database.Event, error) {
-	if checkDB {
+	latestEdit := evt.Unsigned.Relations.GetLatestEdit()
+	evt.Unsigned.Relations = nil // we don't want to save this to the database
+	processLatestEdit := func(dbEvt *database.Event) error {
+		if latestEdit != nil && (latestEdit.RoomID == "" || latestEdit.RoomID == evt.RoomID) {
+			latestEdit.RoomID = evt.RoomID
+			dbEdit, err := h.processEvent(ctx, latestEdit, llSummary, decryptionQueue, true)
+			if err != nil {
+				return fmt.Errorf("failed to process edit %s of event %s: %w", latestEdit.ID, evt.ID, err)
+			} else if dbEdit != nil {
+				dbEvt.LastEditRef = dbEdit
+				dbEvt.LastEditRowID = dbEdit.RowID
+				err = h.DB.Event.UpdateLastEdit(ctx, dbEvt, dbEdit)
+				if err != nil {
+					return fmt.Errorf("failed to update last edit for event %s: %w", dbEvt.ID, err)
+				}
+			}
+		}
+		return nil
+	}
+	var oldLocalContent *database.LocalContent
+	if checkDB || evt.Unsigned.TransactionID != "" {
 		dbEvt, err := h.DB.Event.GetByID(ctx, evt.RoomID, evt.ID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to check if event %s exists: %w", evt.ID, err)
+		} else if dbEvt != nil && checkDB {
+			return dbEvt, processLatestEdit(dbEvt)
 		} else if dbEvt != nil {
-			return dbEvt, nil
+			oldLocalContent = dbEvt.LocalContent
 		}
 	}
 	if err := h.fillPrevContent(ctx, evt); err != nil {
 		return nil, err
 	}
 	dbEvt := database.MautrixToEvent(evt)
-	contentWithoutFallback := removeReplyFallback(ctx, evt)
-	if contentWithoutFallback != nil {
-		dbEvt.Content = contentWithoutFallback
-		dbEvt.MarkReplyFallbackRemoved()
+	if oldLocalContent != nil {
+		dbEvt.LocalContent = oldLocalContent
+	}
+	if h.RemoveFallbacks {
+		contentWithoutFallback := removeReplyFallback(ctx, evt)
+		if contentWithoutFallback != nil {
+			dbEvt.Content = contentWithoutFallback
+		}
 	}
 	var decryptionErr error
 	var decryptedMautrixEvt *event.Event
@@ -798,6 +919,10 @@ func (h *HiClient) processEvent(
 	_, err := h.DB.Event.Upsert(ctx, dbEvt)
 	if err != nil {
 		return dbEvt, fmt.Errorf("failed to save event %s: %w", evt.ID, err)
+	}
+	err = processLatestEdit(dbEvt)
+	if err != nil {
+		return dbEvt, err
 	}
 	if decryptedMautrixEvt != nil {
 		h.cacheMedia(ctx, decryptedMautrixEvt, dbEvt.RowID)
@@ -866,16 +991,13 @@ func (h *HiClient) processStateAndTimeline(
 		updatedRoom.LazyLoadSummary = summary
 		heroesChanged = true
 	}
-	if syncCtx != nil && syncCtx.changedDMs != nil {
-		dmUserID := syncCtx.changedDMs[room.ID]
+	if dmUserID, ok := syncCtx.getChangedDM(room.ID); ok {
 		updatedRoom.DMUserID = &dmUserID
-	} else {
-		dmUserID, err := h.GetDMUserID(ctx, room.ID)
-		if err == nil && dmUserID != ptr.Val(room.DMUserID) {
-			updatedRoom.DMUserID = &dmUserID
-			if syncCtx != nil {
-				delete(syncCtx.changedDMs, room.ID)
-			}
+		delete(syncCtx.changedDMs, room.ID)
+	} else if dmUserID, err := h.GetDMUserID(ctx, room.ID); err == nil && dmUserID != ptr.Val(room.DMUserID) {
+		updatedRoom.DMUserID = &dmUserID
+		if syncCtx != nil {
+			delete(syncCtx.changedDMs, room.ID)
 		}
 	}
 	_, spaceOrderChanged := accountData[event.AccountDataSpaceOrder]
@@ -885,8 +1007,8 @@ func (h *HiClient) processStateAndTimeline(
 	}
 	decryptionQueue := make(map[id.SessionID]*database.SessionRequest)
 	allNewEvents := make([]*database.Event, 0, len(state.Events)+len(sticky.Events)+len(timeline.Events))
-	addedEvents := make(map[database.EventRowID]struct{})
-	newNotifications := make([]jsoncmd.SyncNotification, 0)
+	addedEvents := make(map[database.EventRowID]int)
+	newNotifications := make([]*jsoncmd.SyncNotification, 0)
 	var recalculatePreviewEvent, unreadMessagesWereMaybeRedacted bool
 	var newUnreadCounts database.UnreadCounts
 	addOldEvent := func(rowID database.EventRowID, evtID id.EventID) (dbEvt *database.Event, err error) {
@@ -900,9 +1022,12 @@ func (h *HiClient) processStateAndTimeline(
 		} else if dbEvt == nil {
 			return nil, nil
 		}
-		_, alreadyAdded := addedEvents[dbEvt.RowID]
-		if !alreadyAdded {
-			addedEvents[dbEvt.RowID] = struct{}{}
+		existingIdx, alreadyAdded := addedEvents[dbEvt.RowID]
+		if alreadyAdded {
+			// TODO update newNotifications as well?
+			allNewEvents[existingIdx] = dbEvt
+		} else {
+			addedEvents[dbEvt.RowID] = len(allNewEvents)
 			allNewEvents = append(allNewEvents, dbEvt)
 		}
 		return dbEvt, nil
@@ -933,19 +1058,13 @@ func (h *HiClient) processStateAndTimeline(
 	megolmSessionDiscarded := false
 	processNewEvent := func(evt *event.Event, isTimeline, isUnread bool) (database.EventRowID, error) {
 		evt.RoomID = room.ID
-		dbEvt, err := h.processEvent(ctx, evt, summary, decryptionQueue, evt.Unsigned.TransactionID != "")
+		dbEvt, err := h.processEvent(ctx, evt, summary, decryptionQueue, false)
 		if err != nil {
 			return -1, err
 		}
 		if isUnread {
 			if dbEvt.UnreadType.Is(database.UnreadTypeNotify) && h.firstSyncReceived {
-				newNotifications = append(newNotifications, jsoncmd.SyncNotification{
-					RowID:     dbEvt.RowID,
-					Sound:     dbEvt.UnreadType.Is(database.UnreadTypeSound),
-					Highlight: dbEvt.UnreadType.Is(database.UnreadTypeHighlight),
-					Event:     dbEvt,
-					Room:      room,
-				})
+				newNotifications = append(newNotifications, dbEvt.ToSyncNotification(room))
 			}
 			newUnreadCounts.AddOne(dbEvt.UnreadType)
 		}
@@ -967,7 +1086,7 @@ func (h *HiClient) processStateAndTimeline(
 					megolmSessionDiscarded = h.maybeDiscardOutboundSession(ctx, membership, evt)
 				}
 				if evt.GetStateKey() == h.Account.UserID.String() {
-					go h.maybeUpdateOwnProfile(ctx, evt.Content.VeryRaw)
+					go h.maybeUpdateOwnProfile(evt.Content.VeryRaw)
 				}
 			} else if evt.Type == event.StateElementFunctionalMembers {
 				heroesChanged = true
@@ -978,8 +1097,8 @@ func (h *HiClient) processStateAndTimeline(
 			}
 			processImportantEvent(ctx, evt, room, updatedRoom, dbEvt.RowID, sdc)
 		}
+		addedEvents[dbEvt.RowID] = len(allNewEvents)
 		allNewEvents = append(allNewEvents, dbEvt)
-		addedEvents[dbEvt.RowID] = struct{}{}
 		if evt.Type == event.EventRedaction && evt.Redacts != "" {
 			err = processRedaction(evt)
 			if err != nil {
@@ -1163,14 +1282,14 @@ func (h *HiClient) processStateAndTimeline(
 	if timeline.PrevBatch != "" && (room.PrevBatch == "" || timeline.Limited) {
 		updatedRoom.PrevBatch = timeline.PrevBatch
 	}
-	roomChanged := updatedRoom.CheckChangesAndCopyInto(room)
+	roomChanged, syncRoomChanged := updatedRoom.CheckChangesAndCopyInto(room)
 	if roomChanged {
-		err = h.DB.Room.Upsert(ctx, updatedRoom)
+		err = h.DB.Room.Update(ctx, updatedRoom)
 		if err != nil {
 			return fmt.Errorf("failed to save room data: %w", err)
 		}
 	}
-	err = sdc.Apply(ctx, room, h.DB.SpaceEdge)
+	err = sdc.Apply(ctx, room, h.DB.Room, h.DB.SpaceEdge)
 	if err != nil {
 		return err
 	}
@@ -1179,7 +1298,11 @@ func (h *HiClient) processStateAndTimeline(
 		for _, receipt := range receipts {
 			receipt.RoomID = ""
 		}
-		syncCtx.evt.Rooms[room.ID] = &jsoncmd.SyncRoom{
+		roomID := room.ID
+		if !syncRoomChanged {
+			room = nil
+		}
+		syncCtx.evt.Rooms[roomID] = &jsoncmd.SyncRoom{
 			Meta:        room,
 			Timeline:    timelineRowTuples,
 			AccountData: accountData,
@@ -1350,7 +1473,7 @@ func splitMapValues[T any](m map[id.RoomID]*T) (added []T, removed []id.RoomID) 
 	return
 }
 
-func (sdc *spaceDataCollector) Apply(ctx context.Context, room *database.Room, seq *database.SpaceEdgeQuery) error {
+func (sdc *spaceDataCollector) Apply(ctx context.Context, room *database.Room, rdb *database.RoomQuery, seq *database.SpaceEdgeQuery) error {
 	if room.CreationContent == nil || room.CreationContent.Type != event.RoomTypeSpace {
 		sdc.Children = nil
 		sdc.PowerLevelChanged = false
@@ -1363,7 +1486,9 @@ func (sdc *spaceDataCollector) Apply(ctx context.Context, room *database.Room, s
 		return nil
 	}
 	return seq.GetDB().DoTxn(ctx, nil, func(ctx context.Context) error {
+		var modTimestampBumps []id.RoomID
 		if len(sdc.Children) > 0 {
+			modTimestampBumps = append(modTimestampBumps, room.ID)
 			children, removedChildren := splitMapValues(sdc.Children)
 			err := seq.SetChildren(ctx, room.ID, children, removedChildren, sdc.IsFullState)
 			if err != nil {
@@ -1376,6 +1501,7 @@ func (sdc *spaceDataCollector) Apply(ctx context.Context, room *database.Room, s
 			syncCtx.changedSpaces = append(syncCtx.changedSpaces, room.ID)
 		}
 		if len(sdc.Parents) > 0 {
+			modTimestampBumps = slices.AppendSeq(modTimestampBumps, maps.Keys(sdc.Parents))
 			parents, removedParents := splitMapValues(sdc.Parents)
 			err := seq.SetParents(ctx, room.ID, parents, removedParents, sdc.IsFullState)
 			if err != nil {
@@ -1399,7 +1525,7 @@ func (sdc *spaceDataCollector) Apply(ctx context.Context, room *database.Room, s
 				return fmt.Errorf("failed to revalidate child parent references to self: %w", err)
 			}
 		}
-		return nil
+		return rdb.BumpModTimestamp(ctx, modTimestampBumps...)
 	})
 }
 
