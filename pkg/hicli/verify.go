@@ -381,6 +381,10 @@ func (h *HiClient) ResetEncryption(
 				Type:    mautrix.AuthTypePassword,
 				Session: uia.Session,
 			},
+			Identifier: mautrix.UserIdentifier{
+				Type: mautrix.IdentifierTypeUser,
+				User: h.Account.UserID.String(),
+			},
 			User:     h.Account.UserID.String(),
 			Password: userPassword,
 		}
