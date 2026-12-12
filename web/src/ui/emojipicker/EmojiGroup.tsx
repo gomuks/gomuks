@@ -19,17 +19,24 @@ import useContentVisibility from "@/util/contentvisibility.ts"
 import { CATEGORY_FREQUENTLY_USED, CustomEmojiPack, Emoji, categories } from "@/util/emoji"
 import ClientContext from "../ClientContext.ts"
 import renderEmoji from "./renderEmoji.tsx"
+import MoveDownIcon from "@/icons/move-down.svg?react"
+import MoveUpIcon from "@/icons/move-up.svg?react"
+import UnsubscribeIcon from "@/icons/visibility-off.svg?react"
+import SubscribeIcon from "@/icons/visibility.svg?react"
 
 interface EmojiGroupProps {
 	emojis: Emoji[]
 	categoryID: number | string
 	selected?: string[]
 	pack?: CustomEmojiPack
-	isWatched?: boolean
+	prevOrder?: number
+	watchedOrder?: number
+	nextOrder?: number
 	onSelect: (emoji?: Emoji) => void
 	setPreviewEmoji?: (emoji?: Emoji) => void
 	imageType: "emoji" | "sticker"
 	listWidth: number
+	pendingScrollIntoView: React.RefObject<string | null>
 }
 
 export const EmojiGroup = ({
@@ -37,11 +44,14 @@ export const EmojiGroup = ({
 	categoryID,
 	selected,
 	pack,
-	isWatched,
+	prevOrder,
+	watchedOrder,
+	nextOrder,
 	onSelect,
 	setPreviewEmoji,
 	imageType,
 	listWidth,
+	pendingScrollIntoView,
 }: EmojiGroupProps) => {
 	const client = use(ClientContext)!
 	const [isVisible, divRef] = useContentVisibility<HTMLDivElement>(true)
@@ -83,6 +93,18 @@ export const EmojiGroup = ({
 		client.subscribeToEmojiPack(guid, false)
 			.catch(err => window.alert(`Failed to unsubscribe from emoji pack: ${err}`))
 	}
+	const onClickReorderPack = (evt: React.MouseEvent<HTMLButtonElement>) => {
+		const targetPackID = evt.currentTarget.getAttribute("data-pack-id")
+		const guid = stringToRoomStateGUID(targetPackID)
+		if (!guid) {
+			return
+		}
+		const offset = parseInt(evt.currentTarget.getAttribute("data-offset")!)
+		const newOrder = offset < 0 ? prevOrder : nextOrder
+		pendingScrollIntoView.current = targetPackID
+		client.reorderSubscribedEmojiPack(guid, newOrder ?? (watchedOrder!+offset))
+			.catch(err => window.alert(`Failed to reorder emoji pack: ${err}`))
+	}
 
 	let categoryName: string
 	if (typeof categoryID === "number") {
@@ -97,6 +119,7 @@ export const EmojiGroup = ({
 	const itemWidth = imageType === "sticker" ? 80 : 40
 	const itemsPerRow = Math.floor(listWidth / itemWidth)
 	const rowSize = imageType === "sticker" ? 5 : 2.5
+	const isWatched = watchedOrder !== undefined
 	return <div
 		ref={divRef}
 		className="emoji-category"
@@ -106,11 +129,23 @@ export const EmojiGroup = ({
 	>
 		<h4 className="emoji-category-name">
 			<span title={categoryName}>{categoryName}</span>
+			{prevOrder !== undefined && isWatched ? <button
+				className="emoji-category-move"
+				onClick={onClickReorderPack}
+				data-pack-id={categoryID}
+				data-offset="-1"
+			><MoveUpIcon /></button> : null}
+			{nextOrder !== undefined && isWatched ? <button
+				className="emoji-category-move"
+				onClick={onClickReorderPack}
+				data-pack-id={categoryID}
+				data-offset="1"
+			><MoveDownIcon /></button> : null}
 			{pack && <button
 				className="emoji-category-add"
 				onClick={isWatched ? onClickUnsubscribePack : onClickSubscribePack}
 				data-pack-id={categoryID}
-			>{isWatched ? "Unsubscribe" : "Subscribe"}</button>}
+			>{isWatched ? <UnsubscribeIcon /> : <SubscribeIcon />}</button>}
 		</h4>
 		<div className="emoji-category-list">
 			{isVisible ? emojis.map((emoji, idx) => <button

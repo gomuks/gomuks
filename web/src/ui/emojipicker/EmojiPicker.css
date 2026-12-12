@@ -179,9 +179,10 @@ div.emoji-picker, div.sticker-picker {
 		}
 
 		> button {
-			margin-left: .25rem;
-			font-size: .8rem;
-			padding: .25rem .5rem;
+			&:first-of-type {
+				margin-left: .25rem;
+			}
+			padding: 0 .25rem;
 		}
 	}
 

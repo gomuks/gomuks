@@ -130,6 +130,10 @@ window.gcSettings ??= {
 	lastOpenedCutoff: 30 * 60 * 1000,
 }
 
+interface RoomStateGUIDWithOrder extends RoomStateGUID {
+	order?: number
+}
+
 export class StateStore {
 	userID: UserID = ""
 	readonly rooms: Map<RoomID, RoomStateStore> = new Map()
@@ -154,8 +158,8 @@ export class StateStore {
 	readonly emojiRoomsSub = new Subscribable()
 	readonly preferences = getPreferenceProxy(this)
 	#frequentlyUsedEmoji: Map<string, number> | null = null
-	#emojiPackKeys: RoomStateGUID[] | null = null
-	#emojiPackLegacyKeys: RoomStateGUID[] | null = null
+	#emojiPackKeys: RoomStateGUIDWithOrder[] | null = null
+	#emojiPackLegacyKeys: RoomStateGUIDWithOrder[] | null = null
 	#watchedRoomEmojiPacks: Record<string, CustomEmojiPack> | null = null
 	readonly preferenceSub = new NoDataSubscribable()
 	readonly localPreferenceCache: Preferences = getLocalStoragePreferences("global_prefs", this.preferenceSub.notify)
@@ -591,23 +595,29 @@ export class StateStore {
 		this.emojiRoomsSub.notify()
 	}
 
-	getEmojiPackKeys(bothKeys: boolean = true): RoomStateGUID[] {
+	getEmojiPackKeys(bothKeys: boolean = true): RoomStateGUIDWithOrder[] {
 		if (this.#emojiPackKeys === null || this.#emojiPackLegacyKeys === null) {
 			const emoteRooms = (
 				this.accountData.get("m.image_pack.rooms")
 				?? this.accountData.get("im.ponies.emote_rooms")
 			) as ImagePackRooms | undefined
 			try {
-				const emojiPacks: RoomStateGUID[] = []
-				const legacyKeys: RoomStateGUID[] = []
+				const emojiPacks: RoomStateGUIDWithOrder[] = []
 				for (const [roomID, packs] of Object.entries(emoteRooms?.rooms ?? {})) {
-					for (const pack of Object.keys(packs)) {
-						legacyKeys.push({ room_id: roomID, type: "im.ponies.room_emotes", state_key: pack })
-						emojiPacks.push({ room_id: roomID, type: "m.room.image_pack", state_key: pack })
+					for (const [pack, meta] of Object.entries(packs)) {
+						emojiPacks.push({
+							room_id: roomID,
+							type: "m.room.image_pack",
+							state_key: pack,
+							order: meta["fi.mau.msc4377.order"],
+						})
 					}
 				}
+				emojiPacks.sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
 				this.#emojiPackKeys = emojiPacks
-				this.#emojiPackLegacyKeys = emojiPacks.concat(legacyKeys)
+				this.#emojiPackLegacyKeys = emojiPacks.concat(emojiPacks.map(
+					item => ({ ...item, type: "im.ponies.room_emotes" }),
+				))
 			} catch (err) {
 				console.warn("Failed to parse emote rooms data", err, emoteRooms)
 				this.#emojiPackKeys = []
@@ -632,7 +642,7 @@ export class StateStore {
 							console.warn("Failed to find pack", key)
 							return null
 						}
-						return [pack.id, pack]
+						return [pack.id, { ...pack, order: key.order ?? 0 }]
 					})
 					.filter(pack => !!pack),
 			)

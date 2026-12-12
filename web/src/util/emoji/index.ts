@@ -14,7 +14,15 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import { useMemo, useRef } from "react"
-import { ContentURI, EventID, ImagePack, MediaInfo, ReactionEventContent } from "@/api/types"
+import {
+	ContentURI,
+	EventID,
+	ImagePack,
+	ImagePackRooms,
+	MediaInfo,
+	ReactionEventContent,
+	RoomStateGUID,
+} from "@/api/types"
 import { ensureNumber } from "@/util/validation.ts"
 import data from "./data.json"
 
@@ -141,6 +149,55 @@ export interface CustomEmojiPack {
 	stickers: Emoji[]
 	emojiMap: Map<string, Emoji>
 	source: ImagePack
+	order?: number
+}
+
+export function subscribedPackCount(subscriptions: ImagePackRooms): number {
+	let count = 0
+	for (const packs of Object.values(subscriptions?.rooms ?? {})) {
+		count += Object.values(packs).length
+	}
+	return count
+}
+
+export function addSubscriptionOrders(subscriptions: ImagePackRooms) {
+	const missingOrders = []
+	const alreadyOrdered = []
+	for (const [roomID, packs] of Object.entries(subscriptions?.rooms ?? {})) {
+		for (const [packID, meta] of Object.entries(packs)) {
+			if (!meta["fi.mau.msc4377.order"]) {
+				missingOrders.push({ roomID, packID })
+			} else {
+				alreadyOrdered.push({ roomID, packID, order: meta["fi.mau.msc4377.order"] })
+			}
+		}
+	}
+	for (let i = 0; i < missingOrders.length; i++) {
+		const { roomID, packID } = missingOrders[i]
+		subscriptions.rooms[roomID][packID]["fi.mau.msc4377.order"] = i+1
+	}
+	alreadyOrdered.sort((a, b) => a.order - b.order)
+	for (let i = 0; i < alreadyOrdered.length; i++) {
+		const { roomID, packID } = alreadyOrdered[i]
+		subscriptions.rooms[roomID][packID]["fi.mau.msc4377.order"] = i+1+missingOrders.length
+	}
+}
+
+export function reorderSubscription(subscriptions: ImagePackRooms, targetPack: RoomStateGUID, newOrder: number) {
+	addSubscriptionOrders(subscriptions)
+	const currentOrder = subscriptions.rooms[targetPack.room_id][targetPack.state_key]["fi.mau.msc4377.order"] ?? 0
+	for (const [roomID, stateKeys] of Object.entries(subscriptions.rooms)) {
+		for (const [stateKey, meta] of Object.entries(stateKeys)) {
+			const itemOrder = meta["fi.mau.msc4377.order"]!
+			if (roomID === targetPack.room_id && stateKey === targetPack.state_key) {
+				meta["fi.mau.msc4377.order"] = newOrder
+			} else if (itemOrder >= newOrder && itemOrder < currentOrder) {
+				meta["fi.mau.msc4377.order"]!++
+			} else if (itemOrder <= newOrder && itemOrder > currentOrder) {
+				meta["fi.mau.msc4377.order"]!--
+			}
+		}
+	}
 }
 
 export function parseCustomEmojiPack(
@@ -208,6 +265,8 @@ export function parseCustomEmojiPack(
 interface filteredEmojiCache {
 	query: string
 	result: Emoji[][]
+	orders: (number | undefined)[]
+	prevPacks?: CustomEmojiPack[]
 }
 
 interface filteredAndSortedEmojiCache {
@@ -221,7 +280,7 @@ interface useEmojisParams {
 	stickers?: true
 }
 
-export function useFilteredEmojis(query: string, params: useEmojisParams = {}): Emoji[][] {
+export function useFilteredEmojis(query: string, params: useEmojisParams = {}): [Emoji[][], (number | undefined)[]] {
 	query = query.toLowerCase().replaceAll("_", "").replaceAll(" ", "")
 	const frequentlyUsedCategory: Emoji[] = useMemo(() => {
 		if (!params.frequentlyUsed?.size) {
@@ -251,10 +310,11 @@ export function useFilteredEmojis(query: string, params: useEmojisParams = {}): 
 	const prev = useRef<filteredEmojiCache>({
 		query: "",
 		result: [],
+		orders: [],
+		prevPacks: undefined,
 	})
 	const baseEmojis = params.stickers ? [] : emojisByCategory
-	const categoriesChanged = prev.current.result.length !==
-		(1 + baseEmojis.length + (params.customEmojiPacks?.length ?? 0))
+	const categoriesChanged = params.customEmojiPacks !== prev.current.prevPacks
 	if (prev.current.query !== query || categoriesChanged) {
 		if (!query.startsWith(prev.current.query) || categoriesChanged) {
 			prev.current.result = [
@@ -262,13 +322,19 @@ export function useFilteredEmojis(query: string, params: useEmojisParams = {}): 
 				...baseEmojis,
 				...(params.customEmojiPacks?.map(pack => params.stickers ? pack.stickers : pack.emojis) ?? []),
 			]
+			prev.current.orders = [
+				undefined,
+				...baseEmojis.map(() => undefined),
+				...(params.customEmojiPacks?.map(pack => pack.order ?? undefined) ?? []),
+			]
 		}
 		if (query !== "") {
 			prev.current.result = prev.current.result.map(pack => filter(pack, query))
 		}
 		prev.current.query = query
+		prev.current.prevPacks = params.customEmojiPacks
 	}
-	return prev.current.result
+	return [prev.current.result, prev.current.orders]
 }
 
 export function useSortedAndFilteredEmojis(query: string, params: useEmojisParams = {}): Emoji[] {
