@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/rs/zerolog"
@@ -33,6 +34,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"go.mau.fi/gomuks/pkg/hicli"
 	"go.mau.fi/gomuks/pkg/hicli/database"
 	"go.mau.fi/gomuks/pkg/hicli/jsoncmd"
 )
@@ -56,6 +58,17 @@ type PushNewMessage struct {
 	Mention bool   `json:"mention,omitzero"`
 	Reply   bool   `json:"reply,omitzero"`
 	Sound   bool   `json:"sound,omitzero"`
+
+	// Set for MSC4075 call invites
+	Call *PushCall `json:"call,omitempty"`
+}
+
+type PushCall struct {
+	ExpiresAt jsontime.UnixMilli `json:"expires_at,omitzero"`
+	// Whether the caller withdrew it, as they hung up before anyone answered
+	Ended bool `json:"ended,omitzero"`
+	// Whether the invite should ring, rather than only notify, as MSC4075 suggests in DMs
+	Rings bool `json:"rings,omitzero"`
 }
 
 func (gmx *Gomuks) getFilePath(ctx context.Context, url string) string {
@@ -172,12 +185,26 @@ func (gmx *Gomuks) formatPushNotificationMessage(ctx context.Context, notif *jso
 	if notif.Event.Decrypted != nil {
 		rawContent = notif.Event.Decrypted
 	}
-	if evtType != event.EventMessage && evtType != event.EventSticker {
-		return nil
-	}
 	var content event.MessageEventContent
-	err := json.Unmarshal(rawContent, &content)
-	if err != nil {
+	var call *PushCall
+	if evtType == event.EventUnstableRTCInvite {
+		// Only those the room's call state would take, so pushes ring for the calls that do in sync
+		invite, withdrawal := hicli.ParseRTCInvite(evtType, rawContent)
+		if invite == nil {
+			return nil
+		}
+		// Withdrawn invites are still sent, so clients can stop ringing, but expired ones aren't
+		call = &PushCall{Ended: withdrawal}
+		if !call.Ended {
+			expiresAt := invite.ExpiresAt(notif.Event.Timestamp.Time)
+			if time.Now().After(expiresAt) {
+				return nil
+			}
+			call.ExpiresAt = jsontime.UM(expiresAt)
+		}
+	} else if evtType != event.EventMessage && evtType != event.EventSticker {
+		return nil
+	} else if err := json.Unmarshal(rawContent, &content); err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).
 			Stringer("event_id", notif.Event.ID).
 			Msg("Failed to unmarshal message content to format push notification")
@@ -212,6 +239,16 @@ func (gmx *Gomuks) formatPushNotificationMessage(ctx context.Context, notif *jso
 			}
 		}
 	}
+	text := notif.Event.LocalContent.PreviewText
+	if call != nil {
+		// MSC4075 suggests ringing in direct chats, and only notifying elsewhere
+		dmUserID, _ := gmx.Client.GetDMUserID(ctx, notif.Room.ID)
+		call.Rings = dmUserID != ""
+		text = "Started a call"
+		if call.Rings {
+			text = "Is calling you"
+		}
+	}
 	senderUser := gmx.getNotificationUser(ctx, notif.Room.ID, notif.Event.Sender)
 	var pmp NotificationUser
 	if content.BeeperPerMessageProfile != nil {
@@ -244,10 +281,11 @@ func (gmx *Gomuks) formatPushNotificationMessage(ctx context.Context, notif *jso
 
 		PerMessageProfile: pmp,
 
-		Text:    notif.Event.LocalContent.PreviewText,
+		Text:    text,
 		Image:   image,
 		Mention: content.Mentions.Has(gmx.Client.Account.UserID),
 		Reply:   content.RelatesTo.GetNonFallbackReplyTo() != "",
 		Sound:   notif.Sound,
+		Call:    call,
 	}
 }
