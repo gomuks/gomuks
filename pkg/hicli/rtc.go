@@ -115,6 +115,27 @@ func isRTCCallInvite(invite *event.RTCInviteEventContent) bool {
 	return invite.SlotID == event.RTCCallSlotID && invite.StickyKey == invite.SlotID && invite.Mentions != nil
 }
 
+// ParseRTCInvite parses an MSC4075 invite to the room's call, or a withdrawal of one, by the same
+// rules as the room's call state, returning nil if the event is neither. Pushes use it, as they're
+// handled without syncing, so they can't check the rest of the call state.
+func ParseRTCInvite(evtType event.Type, content json.RawMessage) (invite *event.RTCInviteEventContent, withdrawal bool) {
+	if evtType.Type != event.EventUnstableRTCInvite.Type || json.Unmarshal(content, &invite) != nil || invite == nil {
+		return nil, false
+	} else if invite.SlotID == "" && invite.StickyKey == event.RTCCallSlotID {
+		return invite, true
+	} else if isRTCCallInvite(invite) {
+		return invite, false
+	}
+	return nil, false
+}
+
+// IsRTCWithdrawal returns whether an event withdraws an MSC4075 call invite. They can notify, so
+// that pushes stop invites ringing, but are shown as missed calls rather than unread.
+func IsRTCWithdrawal(evtType event.Type, content json.RawMessage) bool {
+	_, withdrawal := ParseRTCInvite(evtType, content)
+	return withdrawal
+}
+
 // affectsRTC returns whether an event can change its room's call state.
 func affectsRTC(evt *database.Event) bool {
 	switch evtType := evt.GetType(); evtType.Type {
