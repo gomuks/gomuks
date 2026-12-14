@@ -120,6 +120,11 @@ const (
 
 	ReqRTCLivekitGetToken             Name = "rtc_livekit_get_token"
 	ReqRTCLivekitDelegateDelayedLeave Name = "rtc_livekit_delegate_delayed_leave"
+	ReqRTCJoin                        Name = "rtc_join"
+	ReqRTCLeave                       Name = "rtc_leave"
+	ReqRTCSetVideo                    Name = "rtc_set_video"
+	ReqRTCSubscribe                   Name = "rtc_subscribe"
+	ReqRTCDecline                     Name = "rtc_decline"
 
 	ReqGetAccountInfo          Name = "get_account_info"
 	ReqUploadMedia             Name = "upload_media"
@@ -140,6 +145,7 @@ const (
 	EventSyncStatus      Name = "sync_status"
 	EventEventsDecrypted Name = "events_decrypted"
 	EventTyping          Name = "typing"
+	EventRTCKey          Name = "rtc_key"
 	EventSendComplete    Name = "send_complete"
 	EventClientState     Name = "client_state"
 	EventImageAuthToken  Name = "image_auth_token"
@@ -354,6 +360,18 @@ var (
 	GetRTCTransports               = &CommandSpecWithoutRequest[*mautrix.RespRTCTransports]{Name: ReqGetRTCTransports}
 	RTCLivekitGetToken             = &CommandSpec[*mautrix.ReqRTCLivekitGetToken, *mautrix.RespRTCLivekitGetToken]{Name: ReqRTCLivekitGetToken}
 	RTCLivekitDelegateDelayedLeave = &CommandSpec[*mautrix.ReqRTCLivekitDelegateDelayedLeave, *mautrix.RespRTCLivekitDelegateDelayedLeave]{Name: ReqRTCLivekitDelegateDelayedLeave}
+	// RTCJoin joins the call in a room, starting one if there isn't one, and leaving any other call.
+	RTCJoin = &CommandSpec[*RTCJoinParams, *RTCJoinResponse]{Name: ReqRTCJoin}
+	// RTCLeave leaves the call the user is in, if it's the one with the given member ID.
+	RTCLeave = &CommandSpecWithoutResponse[*RTCLeaveParams]{Name: ReqRTCLeave}
+	// RTCSetVideo updates whether the user is sending video in the call they're in, if it's the one
+	// with the given member ID.
+	RTCSetVideo = &CommandSpecWithoutResponse[*RTCSetVideoParams]{Name: ReqRTCSetVideo}
+	// RTCSubscribe gets a token for another member's SFU in the call the user is in, to subscribe to
+	// their media.
+	RTCSubscribe = &CommandSpec[*RTCSubscribeParams, *mautrix.RespRTCLivekitGetToken]{Name: ReqRTCSubscribe}
+	// RTCDecline declines an invite to a call.
+	RTCDecline = &CommandSpecWithoutResponse[*RTCDeclineParams]{Name: ReqRTCDecline}
 	// GetMediaConfig returns the homeserver's media repository configuration (e.g. upload size limit)
 	GetMediaConfig = &CommandSpecWithoutRequest[*mautrix.RespMediaConfig]{Name: ReqGetMediaConfig}
 	// CalculateRoomID calculates a room ID locally from a timestamp and creation content. This is
@@ -405,6 +423,9 @@ var (
 	SpecEventsDecrypted = &EventSpec[*EventsDecrypted]{Name: EventEventsDecrypted}
 	// SpecTyping is emitted when new typing notifications are received in a room.
 	SpecTyping = &EventSpec[*Typing]{Name: EventTyping}
+	// SpecRTCKey is emitted when a media key is received or generated for a participant of the
+	// call the user is in.
+	SpecRTCKey = &EventSpec[*RTCKey]{Name: EventRTCKey}
 	// SpecSendComplete is emitted when a previously started message send has completed.
 	// Both successes and failures can be reported this way.
 	SpecSendComplete = &EventSpec[*SendComplete]{Name: EventSendComplete}
@@ -496,6 +517,11 @@ var AllNames = []Name{
 	ReqRegisterHomeserverPush,
 	ReqListenToDevice,
 	ReqGetTurnServers,
+	ReqRTCJoin,
+	ReqRTCLeave,
+	ReqRTCSetVideo,
+	ReqRTCSubscribe,
+	ReqRTCDecline,
 	ReqGetMediaConfig,
 	ReqCalculateRoomID,
 	ReqRerequestSession,
@@ -516,6 +542,7 @@ var AllNames = []Name{
 	EventSyncStatus,
 	EventEventsDecrypted,
 	EventTyping,
+	EventRTCKey,
 	EventSendComplete,
 	EventClientState,
 	EventImageAuthToken,

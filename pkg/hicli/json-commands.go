@@ -202,6 +202,16 @@ func (h *HiClient) handleJSONCommand(ctx context.Context, req *JSONCommand) (any
 		return jsoncmd.RTCLivekitGetToken.RunCtx(ctx, req.Data, h.API.RTCLivekitGetToken)
 	case jsoncmd.ReqRTCLivekitDelegateDelayedLeave:
 		return jsoncmd.RTCLivekitDelegateDelayedLeave.RunCtx(ctx, req.Data, h.API.RTCLivekitDelegateDelayedLeave)
+	case jsoncmd.ReqRTCJoin:
+		return jsoncmd.RTCJoin.RunCtx(ctx, req.Data, h.API.RTCJoin)
+	case jsoncmd.ReqRTCLeave:
+		return jsoncmd.RTCLeave.RunCtx(ctx, req.Data, h.API.RTCLeave)
+	case jsoncmd.ReqRTCSetVideo:
+		return jsoncmd.RTCSetVideo.RunCtx(ctx, req.Data, h.API.RTCSetVideo)
+	case jsoncmd.ReqRTCSubscribe:
+		return jsoncmd.RTCSubscribe.RunCtx(ctx, req.Data, h.API.RTCSubscribe)
+	case jsoncmd.ReqRTCDecline:
+		return jsoncmd.RTCDecline.RunCtx(ctx, req.Data, h.API.RTCDecline)
 	case jsoncmd.ReqGetMediaConfig:
 		return jsoncmd.GetMediaConfig.RunCtx(ctx, req.Data, h.API.GetMediaConfig)
 	case jsoncmd.ReqCalculateRoomID:
@@ -812,6 +822,27 @@ func (h *JSONAPI) RTCLivekitGetToken(ctx context.Context, req *mautrix.ReqRTCLiv
 
 func (h *JSONAPI) RTCLivekitDelegateDelayedLeave(ctx context.Context, req *mautrix.ReqRTCLivekitDelegateDelayedLeave) (*mautrix.RespRTCLivekitDelegateDelayedLeave, error) {
 	return h.Client.RTCLivekitDelegateDelayedLeave(ctx, req)
+}
+
+func (h *JSONAPI) RTCJoin(ctx context.Context, params *jsoncmd.RTCJoinParams) (*jsoncmd.RTCJoinResponse, error) {
+	return h.JoinRTC(ctx, params.RoomID, params.Video)
+}
+
+func (h *JSONAPI) RTCLeave(ctx context.Context, params *jsoncmd.RTCLeaveParams) error {
+	h.LeaveRTC(ctx, params.MemberID)
+	return nil
+}
+
+func (h *JSONAPI) RTCSetVideo(ctx context.Context, params *jsoncmd.RTCSetVideoParams) error {
+	return h.SetRTCVideo(ctx, params.MemberID, params.Video)
+}
+
+func (h *JSONAPI) RTCSubscribe(ctx context.Context, params *jsoncmd.RTCSubscribeParams) (*mautrix.RespRTCLivekitGetToken, error) {
+	return h.SubscribeRTC(ctx, params.RoomID, params.Transport)
+}
+
+func (h *JSONAPI) RTCDecline(ctx context.Context, params *jsoncmd.RTCDeclineParams) error {
+	return h.DeclineRTC(ctx, params.RoomID, params.EventID)
 }
 
 func (h *JSONAPI) GetMediaConfig(ctx context.Context) (*mautrix.RespMediaConfig, error) {

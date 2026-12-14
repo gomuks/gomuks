@@ -43,6 +43,9 @@ type syncContext struct {
 
 	changedSpaces []id.RoomID
 	changedDMs    map[id.RoomID]id.UserID
+	// Rooms whose call state may have changed, which is worked out once the sync is saved, as
+	// that also updates what was last sent
+	changedRTC []id.RoomID
 }
 
 func (sc *syncContext) getChangedDM(roomID id.RoomID) (id.UserID, bool) {
@@ -98,7 +101,13 @@ func (h *HiClient) preProcessSyncResponse(ctx context.Context, resp *mautrix.Res
 		switch content := evt.Content.Parsed.(type) {
 		case *event.EncryptedEventContent:
 			unhandledDecrypted := h.Crypto.HandleEncryptedEvent(ctx, evt)
-			if unhandledDecrypted != nil && listenToDevice {
+			// Decrypted events aren't marked as to-device, so only the type name can be compared
+			if unhandledDecrypted != nil && unhandledDecrypted.Type.Type == event.ToDeviceRTCEncryptionKey.Type {
+				rtcEvt := &event.Event{Sender: evt.Sender, Type: event.ToDeviceRTCEncryptionKey, Content: unhandledDecrypted.Content}
+				if err := rtcEvt.Content.ParseRaw(rtcEvt.Type); err == nil || errors.Is(err, event.ErrContentAlreadyParsed) {
+					go h.handleRTCKey(context.WithoutCancel(ctx), rtcEvt, unhandledDecrypted.SenderDevice, unhandledDecrypted.SenderKey)
+				}
+			} else if unhandledDecrypted != nil && listenToDevice {
 				syncTD = append(syncTD, &jsoncmd.SyncToDevice{
 					Sender:    evt.Sender,
 					Type:      unhandledDecrypted.Type,
@@ -232,6 +241,18 @@ func (h *HiClient) postProcessSyncResponse(ctx context.Context, resp *mautrix.Re
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to get top-level space IDs for sync after space edge changes")
 		}
 	}
+	for _, roomID := range syncCtx.changedRTC {
+		rtc := h.updateRoomRTC(ctx, roomID, false)
+		if rtc == nil {
+			continue
+		}
+		syncRoom, ok := syncCtx.evt.Rooms[roomID]
+		if !ok {
+			syncRoom = &jsoncmd.SyncRoom{}
+			syncCtx.evt.Rooms[roomID] = syncRoom
+		}
+		syncRoom.RTC = rtc
+	}
 	if !syncCtx.evt.IsEmpty() {
 		h.EventHandler(syncCtx.evt)
 	}
@@ -334,6 +355,8 @@ func (h *HiClient) processSyncResponse(ctx context.Context, resp *mautrix.RespSy
 				panic(fmt.Errorf("sync invariant error: changedDMs wasn't cleared, but room %s was added to response", roomID))
 			}
 			syncCtx.evt.Rooms[roomID] = &jsoncmd.SyncRoom{Meta: existingRoomData}
+			// Invites ring in DMs only
+			syncCtx.changedRTC = append(syncCtx.changedRTC, roomID)
 		}
 	}
 	h.Account.NextBatch = resp.NextBatch
@@ -718,6 +741,9 @@ func (h *HiClient) calculatePollStartLocalContent(ctx context.Context, dbEvt *da
 }
 
 func (h *HiClient) calculateLocalContent(ctx context.Context, dbEvt *database.Event, evt *event.Event) (*database.LocalContent, []id.ContentURI) {
+	if evt.Type == event.EventRTCMember {
+		return h.calculateRTCMemberLocalContent(ctx, dbEvt, evt), nil
+	}
 	if evt.Type != event.EventMessage && evt.Type != event.EventSticker && evt.Type != event.EventUnstablePollStart {
 		return dbEvt.LocalContent, nil
 	}
@@ -1359,6 +1385,10 @@ func (h *HiClient) processStateAndTimeline(
 		roomID := room.ID
 		if !syncRoomChanged {
 			room = nil
+		}
+		// Invites ring in DMs only, so a changed DM user changes them too
+		if updatedRoom.DMUserID != nil || slices.ContainsFunc(allNewEvents, affectsRTC) {
+			syncCtx.changedRTC = append(syncCtx.changedRTC, roomID)
 		}
 		syncCtx.evt.Rooms[roomID] = &jsoncmd.SyncRoom{
 			Meta:        room,
