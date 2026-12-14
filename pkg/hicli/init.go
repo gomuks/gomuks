@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"iter"
+	"slices"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -14,7 +15,7 @@ import (
 	"go.mau.fi/gomuks/pkg/hicli/jsoncmd"
 )
 
-func (h *HiClient) getInitialSyncRoom(ctx context.Context, room *database.Room) *jsoncmd.SyncRoom {
+func (h *HiClient) getInitialSyncRoom(ctx context.Context, room *database.Room, rtcRooms []id.RoomID) *jsoncmd.SyncRoom {
 	syncRoom := &jsoncmd.SyncRoom{
 		Meta:   room,
 		Events: make([]*database.Event, 0, 2),
@@ -61,6 +62,9 @@ func (h *HiClient) getInitialSyncRoom(ctx context.Context, room *database.Room) 
 			}
 			syncRoom.Events = append(syncRoom.Events, previewEvent)
 		}
+	}
+	if slices.Contains(rtcRooms, room.ID) {
+		syncRoom.RTC = h.updateRoomRTC(ctx, room.ID, true)
 	}
 	return syncRoom
 }
@@ -123,6 +127,7 @@ func (h *HiClient) GetCatchupSync(ctx context.Context, since int64) (*jsoncmd.Sy
 		}
 		roomADByRoom[item.RoomID][event.Type{Type: item.Type, Class: event.AccountDataEventType}] = item
 	}
+	rtcRooms := h.getRoomsWithRTC(ctx)
 	rooms, err := h.DB.Room.GetAllChangedSince(ctx, since)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get rooms changed since %d: %w", since, err)
@@ -136,7 +141,7 @@ func (h *HiClient) GetCatchupSync(ctx context.Context, since int64) (*jsoncmd.Sy
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		payload.Rooms[room.ID] = h.getInitialSyncRoom(ctx, room)
+		payload.Rooms[room.ID] = h.getInitialSyncRoom(ctx, room, rtcRooms)
 		if room.GetType() == event.RoomTypeSpace {
 			edges, ok := spaceEdges[room.ID]
 			if !ok {
@@ -176,6 +181,7 @@ func (h *HiClient) GetInitialSync(ctx context.Context, batchSize int, catchupSin
 		serverTS := time.Now().UnixMilli()
 		maxTS := time.Now().Add(1 * time.Hour)
 		firstAccountData, lastAccountData := h.getInitialSyncAccountData(ctx)
+		rtcRooms := h.getRoomsWithRTC(ctx)
 		{
 			spaces, err := h.DB.Room.GetAllSpaces(ctx)
 			if err != nil {
@@ -204,7 +210,7 @@ func (h *HiClient) GetInitialSync(ctx context.Context, batchSize int, catchupSin
 				return
 			}
 			for _, room := range spaces {
-				payload.Rooms[room.ID] = h.getInitialSyncRoom(ctx, room)
+				payload.Rooms[room.ID] = h.getInitialSyncRoom(ctx, room, rtcRooms)
 				if ctx.Err() != nil {
 					return
 				}
@@ -246,7 +252,7 @@ func (h *HiClient) GetInitialSync(ctx context.Context, batchSize int, catchupSin
 					break
 				}
 				maxTS = room.SortingTimestamp.Time
-				payload.Rooms[room.ID] = h.getInitialSyncRoom(ctx, room)
+				payload.Rooms[room.ID] = h.getInitialSyncRoom(ctx, room, rtcRooms)
 				if ctx.Err() != nil {
 					return
 				}

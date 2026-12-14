@@ -41,7 +41,7 @@ require (
 	gopkg.in/toast.v1 v1.0.0-20180812000517-0a84660828b2
 	gopkg.in/yaml.v3 v3.0.1
 	maunium.net/go/mauflag v1.0.0
-	maunium.net/go/mautrix v0.34.1-0.20261219212146-9bdcebb18931
+	maunium.net/go/mautrix v0.34.1-0.20261223143515-2c867a290cd2
 	mvdan.cc/xurls/v2 v2.7.0
 )
 
