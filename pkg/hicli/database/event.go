@@ -47,6 +47,11 @@ const (
 	getActiveStickyEvents = getEventBaseQuery + `
 		WHERE room_id = $1 AND timestamp > $2 AND sticky_duration IS NOT NULL AND timestamp + sticky_duration > $3
 	`
+	getStickyBetweenQuery = getEventBaseQuery + `
+		WHERE room_id = $1 AND sticky_duration IS NOT NULL AND timestamp > $2 AND timestamp < $3
+			AND (type = $4 OR decrypted_type = $4)
+		ORDER BY timestamp ASC
+	`
 	getRelatedEventsQuery = getEventBaseQuery + `
 		WHERE room_id = $1 AND relates_to = $2 AND ($3 = '' OR relation_type = $3) AND ($4 = '' OR type = $4)
 		ORDER BY timestamp ASC
@@ -130,8 +135,32 @@ func (eq *EventQuery) GetFailedByMegolmSessionID(ctx context.Context, roomID id.
 	return eq.QueryMany(ctx, getFailedEventsByMegolmSessionID, roomID, sessionID)
 }
 
+const getRoomsWithRTCQuery = `
+	SELECT room_id FROM current_state WHERE event_type = $1
+	UNION
+	SELECT room_id FROM event
+	WHERE sticky_duration IS NOT NULL AND timestamp > $2 AND timestamp + sticky_duration > $3
+		AND (type LIKE 'm.rtc.%' OR decrypted_type LIKE 'm.rtc.%' OR type = $4 OR decrypted_type = $4)
+`
+
+// GetRoomsWithRTC returns the rooms that have a MatrixRTC slot or active MatrixRTC sticky events.
+func (eq *EventQuery) GetRoomsWithRTC(ctx context.Context) ([]id.RoomID, error) {
+	rows, err := eq.GetDB().Query(
+		ctx, getRoomsWithRTCQuery, event.StateRTCSlot.Type,
+		time.Now().Add(-event.MaxStickyDuration).UnixMilli(), time.Now().UnixMilli(), event.EventUnstableRTCInvite.Type,
+	)
+	return dbutil.NewRowIterWithError(rows, dbutil.ScanSingleColumn[id.RoomID], err).AsList()
+}
+
 func (eq *EventQuery) GetActiveSticky(ctx context.Context, roomID id.RoomID) ([]*Event, error) {
 	return eq.QueryMany(ctx, getActiveStickyEvents, roomID, time.Now().Add(-event.MaxStickyDuration).UnixMilli(), time.Now().UnixMilli())
+}
+
+// GetStickyBetween returns the sticky events of a type in a room between two times, earliest first.
+func (eq *EventQuery) GetStickyBetween(
+	ctx context.Context, roomID id.RoomID, evtType event.Type, after, before time.Time,
+) ([]*Event, error) {
+	return eq.QueryMany(ctx, getStickyBetweenQuery, roomID, after.UnixMilli(), before.UnixMilli(), evtType.Type)
 }
 
 func (eq *EventQuery) GetByID(ctx context.Context, roomID id.RoomID, eventID id.EventID) (*Event, error) {
@@ -446,6 +475,11 @@ type LocalContent struct {
 	EditSource string `json:"edit_source,omitempty"`
 	// The push rule ID that caused this event to notify or highlight.
 	PushRuleID string `json:"push_rule_id,omitempty"`
+	// Whether this MatrixRTC member event renews a membership its sender already had,
+	// rather than joining.
+	RTCRenewal bool `json:"rtc_renewal,omitempty"`
+	// Whether this MatrixRTC member event joins a call nobody else was in.
+	RTCStart bool `json:"rtc_start,omitempty"`
 }
 
 func (c *LocalContent) GetPushRuleID() string {

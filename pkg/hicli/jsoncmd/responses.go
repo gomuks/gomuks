@@ -102,3 +102,12 @@ type GetProfileResponse struct {
 	Profile *mautrix.RespUserProfile `json:"profile"`
 	Bio     *ProfileBio              `json:"bio,omitempty"`
 }
+
+type RTCJoinResponse struct {
+	MemberID string `json:"member_id"`
+	// The LiveKit SFU to connect to, with a token for it.
+	URL   string `json:"url"`
+	Token string `json:"token"`
+	// Whether media must be encrypted. The keys are sent as `rtc_key` events.
+	Encrypted bool `json:"encrypted"`
+}
