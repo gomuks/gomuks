@@ -207,6 +207,25 @@ func TestRTCOwnInviteDeclined(t *testing.T) {
 	}
 }
 
+func TestParseRTCInvite(t *testing.T) {
+	for _, tc := range []struct {
+		name, content     string
+		invite, withdrawn bool
+	}{
+		{"invite", `{"slot_id":"m.call#room","m.mentions":{},"sticky_key":"m.call#room"}`, true, false},
+		{"withdrawal", `{"sticky_key":"m.call#room"}`, true, true},
+		// Like the room's call state, which keys them by it
+		{"invite without sticky key", `{"slot_id":"m.call#room","m.mentions":{}}`, false, false},
+		{"invite without mentions", `{"slot_id":"m.call#room","sticky_key":"m.call#room"}`, false, false},
+		{"withdrawal of another key", `{"sticky_key":"other"}`, false, false},
+	} {
+		invite, withdrawn := ParseRTCInvite(event.EventUnstableRTCInvite, json.RawMessage(tc.content))
+		if (invite != nil) != tc.invite || withdrawn != tc.withdrawn {
+			t.Errorf("%s: parsed = %v, withdrawn = %v, want %v, %v", tc.name, invite != nil, withdrawn, tc.invite, tc.withdrawn)
+		}
+	}
+}
+
 func TestRTCJoinKind(t *testing.T) {
 	kind := func(previous ...*database.Event) (renewal, start bool) {
 		join := rtcMemberEvent(rtcAlice, "a", event.RTCMembershipJoin, 0)

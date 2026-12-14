@@ -108,9 +108,11 @@ var (
 )
 
 func (h *HiClient) evaluatePushRules(ctx context.Context, llSummary *mautrix.LazyLoadSummary, baseType database.UnreadType, evt *event.Event) (database.UnreadType, string) {
-	if !h.firstSyncReceived && baseType == database.UnreadTypeNone {
+	if !h.firstSyncReceived && baseType == database.UnreadTypeNone && ctx.Value(syncContextKey) != nil {
 		// Skip evaluating push rules that are unlikely to match for the initial sync
 		return baseType, ""
+	} else if IsRTCWithdrawal(evt.Type, evt.Content.VeryRaw) {
+		return baseType, "gomuks:rtc_withdrawal"
 	}
 	rule := h.PushRules.Load().GetMatchingRule(&pushRoom{
 		ctx:    ctx,
