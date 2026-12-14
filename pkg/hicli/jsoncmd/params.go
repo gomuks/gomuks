@@ -508,3 +508,29 @@ type OAuthPollDeviceCodeParams struct {
 	StepUpAuth    bool   `json:"step_up_auth"`
 	oauth.PollDeviceCodeParams
 }
+
+type RTCJoinParams struct {
+	RoomID id.RoomID `json:"room_id"`
+	Video  bool      `json:"video"`
+}
+
+type RTCLeaveParams struct {
+	// The member ID returned by rtc_join. Leaving is ignored if another call was joined since.
+	MemberID string `json:"member_id"`
+}
+
+type RTCSetVideoParams struct {
+	MemberID string `json:"member_id"`
+	Video    bool   `json:"video"`
+}
+
+type RTCSubscribeParams struct {
+	RoomID id.RoomID `json:"room_id"`
+	// The transport of a member, as in their member event.
+	Transport *event.RTCTransport `json:"transport"`
+}
+
+type RTCDeclineParams struct {
+	RoomID  id.RoomID  `json:"room_id"`
+	EventID id.EventID `json:"event_id"`
+}

@@ -105,6 +105,8 @@ type HiClient struct {
 
 	pendingOAuthAutoDeviceCode atomic.Pointer[jsoncmd.OAuthPollDeviceCodeParams]
 
+	rtc rtcState
+
 	lastOwnProfileFetch time.Time
 	ownProfileFetchLock sync.Mutex
 
@@ -532,6 +534,7 @@ func (h *HiClient) ResetNetworkConnections() {
 
 func (h *HiClient) Stop() {
 	h.stopping = true
+	h.stopRTC()
 	h.stopSync()
 	h.syncLock.Lock()
 	//lint:ignore SA2001 just acquire the lock to make sure Sync is done

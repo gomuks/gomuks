@@ -133,6 +133,7 @@ func (h *HiClient) bgHandleReceivedMegolmSession(
 				SortingTimestamp:  newSortingTimestamp,
 				RoomID:            roomID,
 			})
+			h.rtcEventsDecrypted(ctx, roomID, decrypted)
 		}
 	}
 }
