@@ -84,7 +84,9 @@ func handleEvent(ctx context.Context, rawEvt any) {
 	case *jsoncmd.SyncComplete:
 		//fmt.Println("Sync with", len(evt.Rooms), "rooms")
 		for _, room := range evt.Rooms {
-			roomMeta[room.Meta.ID] = room.Meta
+			if room.Meta != nil {
+				roomMeta[room.Meta.ID] = room.Meta
+			}
 		}
 		maps.Copy(spaceEdges, evt.SpaceEdges)
 	case *jsoncmd.InitComplete:
