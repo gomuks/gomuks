@@ -95,14 +95,18 @@ func (h *HiClient) resetKeyBackup(ctx context.Context, ssssKey *ssss.Key) error 
 	authData := backup.MegolmAuthData{
 		PublicKey: stringifyKeyBackupKey(megolmBackupKey),
 	}
-	signature, err := h.Crypto.CrossSigningKeys.MasterKey.SignJSON(&authData)
+	csKeys := h.Crypto.GetCrossSigningKeys()
+	if csKeys == nil {
+		return fmt.Errorf("cross-signing keys not loaded")
+	}
+	signature, err := csKeys.MasterKey.SignJSON(&authData)
 	if err != nil {
 		return fmt.Errorf("failed to sign public key: %w", err)
 	}
 	authData.Signatures = signatures.NewSingleSignature(
 		h.Account.UserID,
 		id.KeyAlgorithmEd25519,
-		h.Crypto.CrossSigningKeys.MasterKey.PublicKey().String(),
+		csKeys.MasterKey.PublicKey().String(),
 		signature,
 	)
 
@@ -151,7 +155,7 @@ func (h *HiClient) loadPrivateKeys(ctx context.Context, ssk id.Ed25519) (bool, e
 	} else if !isVerified {
 		return false, nil
 	}
-	if h.Crypto.CrossSigningKeys != nil && h.KeyBackupKey != nil {
+	if h.Crypto.GetCrossSigningKeys() != nil && h.KeyBackupKey != nil {
 		return true, nil
 	}
 	zerolog.Ctx(ctx).Debug().Msg("Loading cross-signing private keys")
@@ -231,7 +235,10 @@ func (h *HiClient) checkKeyBackupVersion(ctx context.Context) (bool, error) {
 }
 
 func (h *HiClient) storeCrossSigningPrivateKeys(ctx context.Context) error {
-	keys := h.Crypto.CrossSigningKeys
+	keys := h.Crypto.GetCrossSigningKeys()
+	if keys == nil {
+		return fmt.Errorf("cross-signing keys not loaded")
+	}
 	err := h.CryptoStore.PutSecret(ctx, id.SecretXSMaster, base64.StdEncoding.EncodeToString(keys.MasterKey.Seed()))
 	if err != nil {
 		return err
@@ -400,7 +407,7 @@ func (h *HiClient) ResetEncryption(
 	if err != nil {
 		return fmt.Errorf("failed to set default SSSS key: %w", err)
 	}
-	h.Crypto.CrossSigningKeys = &keysCache
+	h.Crypto.SetCrossSigningKeys(&keysCache)
 	err = h.storeCrossSigningPrivateKeys(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to store cross-signing private keys: %w", err)
