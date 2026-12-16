@@ -13,10 +13,9 @@
 //
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
-import React, { use, useCallback, useState } from "react"
+import React, { use, useCallback, useRef, useState } from "react"
 import { getMediaURL } from "@/api/media.ts"
 import { useCustomEmojis } from "@/api/statestore"
-import { roomStateGUIDToString } from "@/api/types"
 import { Emoji, useFilteredEmojis } from "@/util/emoji"
 import { isMobileDevice } from "@/util/ismobile.ts"
 import ClientContext from "../ClientContext.ts"
@@ -32,9 +31,9 @@ const StickerPicker = ({ style, onSelect, room }: MediaPickerProps) => {
 	const client = use(ClientContext)!
 	const [query, setQuery] = useState("")
 	const [emojiCategoryBarRef, emojiListRef, emojiListWidth] = useCategoryUnderline()
-	const watchedEmojiPackKeys = client.store.getEmojiPackKeys().map(roomStateGUIDToString)
+	const pendingScrollIntoView = useRef<string | null>(null)
 	const customEmojiPacks = useCustomEmojis(client.store, room, "stickers")
-	const emojis = useFilteredEmojis(query, {
+	const [emojis, packOrders] = useFilteredEmojis(query, {
 		// frequentlyUsed: client.store.frequentlyUsedStickers,
 		customEmojiPacks,
 		stickers: true,
@@ -56,7 +55,21 @@ const StickerPicker = ({ style, onSelect, room }: MediaPickerProps) => {
 		const categoryID = evt.currentTarget.getAttribute("data-category-id")!
 		document.getElementById(`emoji-category-${categoryID}`)?.scrollIntoView()
 	}
-
+	if (pendingScrollIntoView.current) {
+		const categoryID = pendingScrollIntoView.current
+		setTimeout(() => document.getElementById(`emoji-category-${categoryID}`)?.scrollIntoView(), 0)
+		pendingScrollIntoView.current = null
+	}
+	let prevOrder: number | undefined
+	const nextOrders: (number | undefined)[] = []
+	let nextOrder: number | undefined
+	for (let i = emojis.length-1; i >= 0; i--) {
+		if (!emojis[i]?.length || packOrders[i] === undefined) {
+			continue
+		}
+		nextOrders[i] = nextOrder
+		nextOrder = packOrders[i]
+	}
 	return <div className="sticker-picker" style={style}>
 		<div className="emoji-category-bar" ref={emojiCategoryBarRef}>
 			{customEmojiPacks.map(customPack =>
@@ -86,21 +99,29 @@ const StickerPicker = ({ style, onSelect, room }: MediaPickerProps) => {
 		<div className="emoji-list">
 			{/* Chrome is dumb and doesn't allow scrolling without an inner div */}
 			<div className="emoji-list-inner" ref={emojiListRef}>
-				{emojis.map(group => {
+				{emojis.map((group, groupIdx) => {
 					if (!group?.length) {
 						return null
 					}
 					const categoryID = group[0].c as string
 					const customPack = customEmojiPacks.find(pack => pack.id === categoryID)
+					const watchedOrder = packOrders[groupIdx]
+					const thisPrevOrder = prevOrder
+					if (watchedOrder !== undefined) {
+						prevOrder = watchedOrder
+					}
 					return <EmojiGroup
 						key={categoryID}
 						emojis={group}
 						categoryID={categoryID}
 						pack={customPack}
-						isWatched={watchedEmojiPackKeys.includes(categoryID)}
+						prevOrder={thisPrevOrder}
+						watchedOrder={watchedOrder}
+						nextOrder={nextOrders[groupIdx]}
 						onSelect={onSelectWrapped}
 						imageType="sticker"
 						listWidth={emojiListWidth}
+						pendingScrollIntoView={pendingScrollIntoView}
 					/>
 				})}
 			</div>

@@ -432,8 +432,12 @@ export interface ImagePack {
 	}
 }
 
+export interface ImagePackRoomMeta {
+	"fi.mau.msc4377.order"?: number
+}
+
 export interface ImagePackRooms {
-	rooms: Record<RoomID, Record<string, Record<string, never>>>
+	rooms: Record<RoomID, Record<string, ImagePackRoomMeta>>
 }
 
 export interface ElementRecentEmoji {

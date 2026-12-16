@@ -228,7 +228,12 @@ export function useCustomEmojis(
 		() => room.preferences.show_room_emoji_packs ? room.getAllEmojiPacks() : emptyObject,
 	)
 	return useMemo(() => {
-		const allPacksObject = { ...watchedRoomPacks, ...specialRoomPacks }
+		const allPacksObject = { ...watchedRoomPacks }
+		for (const [id, pack] of Object.entries(specialRoomPacks)) {
+			if (!allPacksObject[id]) {
+				allPacksObject[id] = pack
+			}
+		}
 		return Object.values(allPacksObject).filter(pack => pack[usage].length > 0)
 	}, [watchedRoomPacks, specialRoomPacks, usage])
 }

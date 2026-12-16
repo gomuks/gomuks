@@ -14,6 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import type { MouseEvent } from "react"
+import { addSubscriptionOrders, reorderSubscription, subscribedPackCount } from "@/util/emoji"
 import { CancellablePromise } from "@/util/promise.ts"
 import { getDisplayname } from "@/util/validation.ts"
 import { CachedEventDispatcher, NonNullCachedEventDispatcher } from "../util/eventdispatcher.ts"
@@ -586,6 +587,19 @@ export default class Client {
 		}
 	}
 
+	async reorderSubscribedEmojiPack(pack: RoomStateGUID, newOrder: number) {
+		const emoteRooms = (
+			this.store.accountData.get("m.image_pack.rooms")
+			?? this.store.accountData.get("im.ponies.emote_rooms")
+			?? {}
+		) as ImagePackRooms
+		reorderSubscription(emoteRooms, pack, newOrder)
+		await Promise.all([
+			this.rpc.setAccountData("m.image_pack.rooms", emoteRooms),
+			this.rpc.setAccountData("im.ponies.emote_rooms", emoteRooms),
+		])
+	}
+
 	async subscribeToEmojiPack(pack: RoomStateGUID, subscribe: boolean = true) {
 		const emoteRooms = (
 			this.store.accountData.get("m.image_pack.rooms")
@@ -598,6 +612,7 @@ export default class Client {
 		if (!emoteRooms.rooms[pack.room_id]) {
 			emoteRooms.rooms[pack.room_id] = {}
 		}
+		addSubscriptionOrders(emoteRooms)
 		if (emoteRooms.rooms[pack.room_id][pack.state_key]) {
 			if (subscribe) {
 				return
@@ -607,7 +622,9 @@ export default class Client {
 			if (!subscribe) {
 				return
 			}
-			emoteRooms.rooms[pack.room_id][pack.state_key] = {}
+			emoteRooms.rooms[pack.room_id][pack.state_key] = {
+				"fi.mau.msc4377.order": subscribedPackCount(emoteRooms) + 1,
+			}
 		}
 		console.log("Changing subscription state for emoji pack", pack, "to", subscribe)
 		await Promise.all([

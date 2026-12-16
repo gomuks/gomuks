@@ -1,3 +1,17 @@
+# v26.12
+
+### Web
+* Added support for sending spoilered media by prepending `SPOILER_` to the
+  file name.
+* Added support for reordering subscribed image packs.
+* Added redaction reason rendering
+  * To prevent abuse, the length is limited and the reason will be blurred by
+    default, unless the user who sent the redaction is a room admin.
+* Improved URL preview image sizing (thanks to [@timedoutuk] in [#783]).
+* Fixed redacted events reaching widgets.
+
+[#783]: https://github.com/gomuks/gomuks/pull/783
+
 # v26.11.1
 
 ### Backend
@@ -352,7 +366,7 @@
 * Fixed displayname of room preview message sender not being fetched
   automatically.
 * Fixed copying `/rawstate` commands with empty state key from view source
-  (thanks to [@nexy7574] in [#689]).
+  (thanks to [@timedoutuk] in [#689]).
 * Fixed timeline not staying scrolled up when jumping to an old event from
   another room.
 * Fixed downloading media in widget API.
@@ -438,14 +452,14 @@
 
 ### Backend
 * Updated Docker image to Alpine 3.23.
-* Added commands to remove and add aliases (thanks to [@nexy7574] in [#672]).
+* Added commands to remove and add aliases (thanks to [@timedoutuk] in [#672]).
 * Fixed `/myroomnick`/`avatar` commands failing after joining a room with
   restricted join rules.
 * Fixed race condition where a recovery key input screen would show up if the
   backend hadn't finished initializing when the frontend was loaded.
 * Fixed `/roomname` command not accepting an argument.
 
-[@nexy7574]: https://github.com/nexy7574
+[@timedoutuk]: https://github.com/timedoutuk
 [#672]: https://github.com/gomuks/gomuks/pull/672
 
 ### Web
