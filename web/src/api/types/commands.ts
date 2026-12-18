@@ -213,7 +213,7 @@ function getDefaultArgument(schema: BotParameter): BotArgumentValue {
 
 export function getDefaultArguments(spec: WrappedBotCommand): Record<string, BotArgumentValue> {
 	return Object.fromEntries(spec.parameters?.map(param => {
-		return [param.key, param["fi.mau.default_value"] ?? getDefaultArgument(param)]
+		return [param.key, param.static_default_value ?? getDefaultArgument(param)]
 	}) ?? [])
 }
 
@@ -488,7 +488,7 @@ export function stringToCommandArgs(
 					collector.push(arg)
 				}
 			}
-			args[param.key] = collector.length ? collector : param["fi.mau.default_value"] ?? getDefaultArgument(param)
+			args[param.key] = collector.length ? collector : param.static_default_value ?? getDefaultArgument(param)
 		} else {
 			[nextVal, input, wasQuoted] = parseQuoted(input)
 			if ((isLast || isTail) && !wasQuoted && input) {
@@ -503,7 +503,7 @@ export function stringToCommandArgs(
 				return
 			}
 			const parsedVal = stringToArgument(param.schema, nextVal)
-			args[param.key] = parsedVal ?? param["fi.mau.default_value"] ?? getDefaultArgument(param)
+			args[param.key] = parsedVal ?? param.static_default_value ?? getDefaultArgument(param)
 			// For optional parameters that fail to parse, restore the input and try passing it as the next parameter
 			if (parsedVal === null && param.optional && !isLast && !isNamed) {
 				input = origInput.trimStart()
@@ -564,11 +564,11 @@ export function commandArgsToString(
 		let stringified: string | null
 		if (param.schema.schema_type === "array") {
 			stringified = arrayArgumentToString(val, isLast)
-				?? arrayArgumentToString(param["fi.mau.default_value"] ?? getDefaultArgument(param), isLast)
+				?? arrayArgumentToString(param.static_default_value ?? getDefaultArgument(param), isLast)
 		} else {
 			stringified = quote(
 				singleArgumentToString(val)
-				?? singleArgumentToString(param["fi.mau.default_value"]
+				?? singleArgumentToString(param.static_default_value
 					?? getDefaultArgument(param)),
 			)
 		}

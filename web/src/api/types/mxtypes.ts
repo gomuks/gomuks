@@ -249,7 +249,7 @@ export interface BotParameter {
 	schema: BotParameterSchema
 	optional?: boolean
 	description?: ExtensibleTextContainer
-	"fi.mau.default_value"?: BotArgumentValue
+	static_default_value?: BotArgumentValue
 }
 
 export interface BotCommand {
