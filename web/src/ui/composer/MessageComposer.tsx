@@ -853,7 +853,7 @@ const MessageComposer = () => {
 			.filter(u => !u.startsWith("https://matrix.to"))
 			.toArray()
 		setState(s => ({
-			previews: s.previews.filter(p => urls.includes(p.matched_url)),
+			previews: s.previews.filter(p => urls.includes(p["matrix:matched_url"] ?? p.matched_url ?? "")),
 			loadingPreviews: s.loadingPreviews.filter(u => urls.includes(u)),
 			possiblePreviews: urls,
 		}))
@@ -1038,7 +1038,8 @@ const MessageComposer = () => {
 		</div>
 	}
 	const possiblePreviewsNotLoadingOrPreviewed = state.possiblePreviews.filter(
-		url => !state.loadingPreviews.includes(url) && !state.previews.some(p => p.matched_url === url))
+		url => !state.loadingPreviews.includes(url)
+			&& !state.previews.some(p => p["matrix:matched_url"] ?? p.matched_url === url))
 	return <>
 		{Autocompleter && autocomplete ? <div className="autocompletions-wrapper">
 			<ErrorBoundary thing="autocompleter" wrapperClassName="autocompletions">
@@ -1107,7 +1108,7 @@ const MessageComposer = () => {
 				? <div className="url-previews">
 					{state.previews.map((preview, i) => <URLPreview
 						key={i}
-						url={preview.matched_url}
+						url={preview["matrix:matched_url"] ?? preview.matched_url}
 						preview={preview}
 						clearPreview={() => setState(s => ({ previews: s.previews.filter((_, j) => j !== i) }))}
 					/>)}

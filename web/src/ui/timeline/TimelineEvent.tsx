@@ -16,7 +16,7 @@
 import React, { JSX, use, useRef, useState } from "react"
 import { getAvatarThumbnailURL, getUserColorIndex } from "@/api/media.ts"
 import { RoomStateStore, applyPerMessageSender, maybeRedactMemberEvent, useRoomMember } from "@/api/statestore"
-import { MemDBEvent, URLPreview as URLPreviewType, UnreadType } from "@/api/types"
+import { BaseMessageEventContent, MemDBEvent, UnreadType } from "@/api/types"
 import { formatDate, formatFullTime, formatShortTime, newSafeDate } from "@/util/datetime.ts"
 import { displayAsRedacted } from "@/util/displayAsRedacted.ts"
 import { isMobileDevice } from "@/util/ismobile.ts"
@@ -62,12 +62,10 @@ const EventSendStatus = ({ evt }: { evt: MemDBEvent }) => {
 	}
 }
 
-const EventURLPreviews = ({ event, room }: {
-	room: RoomStateStore
-	event: MemDBEvent
-}) => {
-	const previews = (event.content["com.beeper.linkpreviews"] ?? event.content["m.url_previews"]) as URLPreviewType[]
-	if (!previews) {
+const renderURLPreviews = (room: RoomStateStore, event: MemDBEvent) => {
+	const content = event.content as BaseMessageEventContent
+	const previews = content["m.url_previews"] ?? content["com.beeper.linkpreviews"]
+	if (!Array.isArray(previews)) {
 		return null
 	}
 	return <div className="url-previews">
@@ -367,7 +365,7 @@ const TimelineEvent = ({
 			{replyInMessage}
 			<ContentErrorBoundary>
 				<BodyType room={roomCtx.store} sender={memberEvt} event={evt}/>
-				{!isSmallBodyType && !isRedacted && <EventURLPreviews room={roomCtx.store} event={evt}/>}
+				{!isSmallBodyType && !isRedacted && renderURLPreviews(roomCtx.store, evt)}
 			</ContentErrorBoundary>
 			{evt.send_error && evt.send_error !== "not sent" ? <div className="event-send-error">
 				{evt.send_error}

@@ -182,9 +182,7 @@ export interface ContentWarning {
 	description?: string
 }
 
-export interface URLPreview {
-	matched_url: string
-	"beeper:image:encryption"?: EncryptedFile
+interface BaseURLPreview {
 	"matrix:image:blurhash"?: string
 	"matrix:image:size": number
 	"og:image"?: ContentURI
@@ -195,6 +193,18 @@ export interface URLPreview {
 	"og:title"?: string
 	"og:description"?: string
 }
+
+export interface UnstableURLPreview extends BaseURLPreview {
+	matched_url: string
+	"beeper:image:encryption"?: EncryptedFile
+}
+
+export interface StableURLPreview extends BaseURLPreview {
+	"matrix:matched_url": string
+	"matrix:image:encryption"?: EncryptedFile
+}
+
+export type URLPreview = Partial<UnstableURLPreview> & Partial<StableURLPreview>
 
 export interface BeeperPerMessageProfile extends UserProfile {
 	id: string
@@ -293,7 +303,7 @@ export interface BaseMessageEventContent {
 	"town.robin.msc3725.content_warning"?: ContentWarning
 	"page.codeberg.everypizza.msc4193.spoiler"?: boolean
 	"page.codeberg.everypizza.msc4193.spoiler.reason"?: string
-	"m.url_previews"?: URLPreview[]
+	"m.url_previews"?: StableURLPreview[]
 	"com.beeper.linkpreviews"?: URLPreview[]
 	"com.beeper.per_message_profile"?: BeeperPerMessageProfile
 	"org.matrix.msc4391.command"?: BotCommandInput
