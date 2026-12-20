@@ -267,6 +267,7 @@ export interface BotCommand {
 	aliases?: string[]
 	parameters?: BotParameter[]
 	description?: ExtensibleTextContainer
+	hide_invocation?: boolean
 	"fi.mau.tail_parameter"?: string
 }
 
@@ -309,7 +310,43 @@ export interface BaseMessageEventContent {
 	"org.matrix.msc4391.command"?: BotCommandInput
 	"org.matrix.msc1767.audio"?: MSC1767Audio
 	"org.matrix.msc3245.voice"?: Record<string, never>
+	"com.beeper.msc4604.buttons"?: MSC4604Button[]
 }
+
+export interface MSC4604Button {
+	id: string
+	label?: string
+	icon?: {
+		emoji?: string
+		url?: ContentURI
+		file?: EncryptedFile
+		info?: MediaInfo
+	}
+	style?: MSC4604ButtonStyle
+	row?: number
+	action?: MSC4604ButtonAction
+	target_users?: UserID[]
+}
+
+export const msc4604ButtonStyles = ["", "primary", "secondary", "success", "warning", "danger"] as const
+
+export type MSC4604ButtonStyle = typeof msc4604ButtonStyles[number]
+
+export interface MSC4604ButtonActionURL {
+	type: "link"
+	url: string
+}
+
+export interface MSC4604ButtonActionCopy {
+	type: "copy"
+	text: string
+}
+
+export interface MSC4604ButtonActionCommand extends BotCommand {
+	type: "command"
+}
+
+export type MSC4604ButtonAction = MSC4604ButtonActionURL | MSC4604ButtonActionCopy | MSC4604ButtonActionCommand
 
 export interface MSC1767Audio {
 	duration: number

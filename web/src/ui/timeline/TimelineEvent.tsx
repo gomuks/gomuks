@@ -29,6 +29,7 @@ import { useRoomContext } from "../roomview/roomcontext.ts"
 import URLPreview from "../urlpreview/URLPreview.tsx"
 import { jumpToEventInView } from "../util/jumpToEvent.tsx"
 import { useHorizontalSwipe } from "../util/swipe.ts"
+import { renderButtons } from "./Buttons.tsx"
 import EventReactions from "./EventReactions.tsx"
 import ReadReceipts from "./ReadReceipts.tsx"
 import { ReplyBody, ReplyIDBody } from "./ReplyBody.tsx"
@@ -365,6 +366,8 @@ const TimelineEvent = ({
 			{replyInMessage}
 			<ContentErrorBoundary>
 				<BodyType room={roomCtx.store} sender={memberEvt} event={evt}/>
+				{!isSmallBodyType && !isRedacted &&
+					renderButtons(client, roomCtx.store, evt, viewType === "edit-history")}
 				{!isSmallBodyType && !isRedacted && renderURLPreviews(roomCtx.store, evt)}
 			</ContentErrorBoundary>
 			{evt.send_error && evt.send_error !== "not sent" ? <div className="event-send-error">

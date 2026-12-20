@@ -605,6 +605,16 @@ func (h *HiClient) cacheMedia(ctx context.Context, evt *event.Event, rowID datab
 			h.addMediaCache(ctx, rowID, content.Info.ThumbnailURL, nil, content.Info.ThumbnailInfo, "")
 		}
 
+		for _, btn := range content.MSC4604Buttons {
+			if btn.Icon == nil {
+				continue
+			}
+			if btn.Icon.File != nil {
+				h.addMediaCache(ctx, rowID, btn.Icon.File.URL, btn.Icon.File, btn.Icon.Info, "")
+			} else if btn.Icon.URL != "" {
+				h.addMediaCache(ctx, rowID, btn.Icon.URL, nil, btn.Icon.Info, "")
+			}
+		}
 		for _, image := range content.GalleryItems {
 			h.cacheMedia(ctx, &event.Event{
 				Type:    event.EventMessage,
