@@ -24,6 +24,7 @@ import (
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto"
 	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/event/extev"
 	"maunium.net/go/mautrix/format"
 	"maunium.net/go/mautrix/format/mdext"
 	"maunium.net/go/mautrix/id"
@@ -146,22 +147,22 @@ func parseTextFormatCommand(text string) (event.MessageEventContent, bool) {
 
 const gomuksInputMime = "text/x-gomuks-input"
 
-func inputTextToExtensible(text string) *event.ExtensibleTextContainer {
+func inputTextToExtensible(text string) *extev.TextContainer {
 	content, ok := parseTextFormatCommand(text)
 	if !ok {
 		content = format.RenderMarkdownCustom(text, defaultNoHTML)
 	}
-	container := &event.ExtensibleTextContainer{Text: make([]event.ExtensibleText, 0, 3)}
+	container := &extev.TextContainer{Text: make([]extev.Text, 0, 3)}
 	if content.FormattedBody != "" {
-		container.Text = append(container.Text, event.ExtensibleText{
+		container.Text = append(container.Text, extev.Text{
 			Body:     content.FormattedBody,
 			MimeType: "text/html",
 		})
 	}
-	container.Text = append(container.Text, event.ExtensibleText{
+	container.Text = append(container.Text, extev.Text{
 		Body:     content.Body,
 		MimeType: "text/plain",
-	}, event.ExtensibleText{
+	}, extev.Text{
 		MimeType: gomuksInputMime,
 		Body:     text,
 	})

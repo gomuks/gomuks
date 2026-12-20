@@ -22,6 +22,7 @@ import (
 	"maunium.net/go/mautrix/crypto/ssss"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/event/cmdschema"
+	"maunium.net/go/mautrix/event/extev"
 	"maunium.net/go/mautrix/format"
 	"maunium.net/go/mautrix/id"
 	"maunium.net/go/mautrix/oauth"
@@ -308,7 +309,7 @@ func (h *JSONAPI) GetProfile(ctx context.Context, params *jsoncmd.GetProfilePara
 	}
 	var bio *jsoncmd.ProfileBio
 	if bioData, ok := resp.Extra["gay.fomx.biography"]; ok {
-		var text event.ExtensibleTextContainer
+		var text extev.TextContainer
 		d, _ := json.Marshal(bioData)
 		_ = json.Unmarshal(d, &text)
 		var bioHTML, bioEditSource string
