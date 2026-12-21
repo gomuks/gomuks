@@ -367,7 +367,7 @@ const TimelineEvent = ({
 			<ContentErrorBoundary>
 				<BodyType room={roomCtx.store} sender={memberEvt} event={evt}/>
 				{!isSmallBodyType && !isRedacted &&
-					renderButtons(client, roomCtx.store, evt, viewType === "edit-history")}
+					renderButtons(client, roomCtx.store, evt, viewType === "edit-history" || viewType === "confirm")}
 				{!isSmallBodyType && !isRedacted && renderURLPreviews(roomCtx.store, evt)}
 			</ContentErrorBoundary>
 			{evt.send_error && evt.send_error !== "not sent" ? <div className="event-send-error">

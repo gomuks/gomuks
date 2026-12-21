@@ -256,44 +256,6 @@ div.timeline-event {
 		gap: 1rem;
 		overflow-x: auto;
 	}
-
-	div.buttons {
-		display: flex;
-		flex-wrap: wrap;
-		column-gap: .5rem;
-
-		> .button {
-			flex: 1 1 0;
-			white-space: nowrap;
-			padding: .5rem;
-
-			&.button-style-primary {
-				background-color: lightblue;
-			}
-
-			&.button-style-secondary {
-				background-color: lightgray;
-			}
-
-			&.button-style-danger {
-				background-color: lightcoral;
-			}
-
-			&.button-style-warning {
-				background-color: lightyellow;
-			}
-
-			&.button-style-success {
-				background-color: lightgreen;
-			}
-		}
-
-		> .linebreak {
-			flex-basis: 100%;
-			height: 0;
-			margin-bottom: .5rem;
-		}
-	}
 }
 
 div.pinned-event > div.timeline-event, div.notification-panel-content > div.timeline-event, div.search-panel-content > div.timeline-event {
