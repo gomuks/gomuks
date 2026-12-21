@@ -22,11 +22,14 @@ import {
 	MSC4604Button,
 	MSC4604ButtonStyle,
 	MemDBEvent,
+	makeButtonPressEvent,
 	msc4604ButtonStyles,
+	sanitizeCommand,
 } from "@/api/types"
 import { ImageContainerSize, calculateMediaSize } from "@/util/mediasize.ts"
 import { ensureNumber, ensureString } from "@/util/validation.ts"
 import { copyText } from "../modal/opener.tsx"
+import ButtonInputModal from "./ButtonInputModal.tsx"
 import { onClickMatrixURI } from "./content/matrixuri.ts"
 import "./Buttons.css"
 
@@ -39,28 +42,23 @@ function onClickButton(client: Client, room: RoomStateStore, event: MemDBEvent, 
 	if (btn.action.type === "copy") {
 		window.openModal(copyText(ensureString(btn.action.text)))
 	} else if (btn.action.type === "command") {
-		if (btn.action.hide_invocation && !btn.action.parameters?.length) {
-			const clickContent = {
-				"org.matrix.msc4391.command": {
-					command: btn.action.command,
-				},
-				"com.beeper.msc4604.button_press": {
-					button_id: btn.id,
-					event_id: event.event_id,
-				},
-				"m.mentions": {
-					user_ids: [event.sender],
-				},
-				"m.relates_to": event.relation_type === "m.thread" ? {
-					rel_type: "m.thread",
-					event_id: event.relates_to,
-				} : undefined,
-			}
+		const wrappedCmd = sanitizeCommand(event.sender, btn.action)
+		if (!wrappedCmd) {
+			window.alert("Invalid command in button action")
+			return
+		}
+		if (wrappedCmd.hide_invocation && wrappedCmd.parameters.length === 0) {
+			const clickContent = makeButtonPressEvent(event, btn, wrappedCmd)
 			client.sendEvent(room.roomID, "org.matrix.msc4391.command_invocation", clickContent).catch(err => {
 				window.alert(`Failed to send button press event: ${err.message}`)
 			})
 		} else {
-			window.alert("Clicking complicated buttons is not supported yet")
+			window.openModal({
+				dimmed: true,
+				boxed: true,
+				innerBoxClass: "button-input-modal",
+				content: <ButtonInputModal room={room} event={event} button={btn} command={wrappedCmd} />,
+			})
 		}
 	}
 }

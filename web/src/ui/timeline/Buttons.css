@@ -61,3 +61,10 @@ div.timeline-event div.buttons {
 		margin-bottom: .5rem;
 	}
 }
+
+div.button-input-modal {
+	> button {
+		padding: .5rem 1rem;
+		margin-left: auto;
+	}
+}

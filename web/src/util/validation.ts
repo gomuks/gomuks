@@ -182,6 +182,10 @@ export function ensureArray(val: unknown): unknown[] {
 	return Array.isArray(val) ? val : []
 }
 
+export function ensureBoolean(val: unknown): boolean {
+	return typeof val === "boolean" ? val : false
+}
+
 export function isString(val: unknown): val is string {
 	return typeof val === "string"
 }

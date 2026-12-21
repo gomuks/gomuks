@@ -15,6 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import {
 	ParsedMatrixURI,
+	ensureBoolean,
 	ensureString,
 	ensureStringArray,
 	isEventID,
@@ -27,7 +28,9 @@ import {
 	onlyIfString,
 	parseMatrixURI,
 } from "@/util/validation.ts"
-import {
+import type { MemDBEvent } from "./hitypes.ts"
+import type {
+	BaseMessageEventContent,
 	BotArgumentEventIDValue,
 	BotArgumentRoomIDValue,
 	BotArgumentValue,
@@ -37,6 +40,7 @@ import {
 	BotParameterSchema,
 	BotParameterSchemaType,
 	ExtensibleTextContainer,
+	MSC4604Button,
 	SingleBotArgumentValue,
 	UnknownEventContent,
 	UserID,
@@ -122,6 +126,7 @@ export function sanitizeCommand(stateKey: UserID, content?: UnknownEventContent)
 		aliases: ensureStringArray(content["aliases"]),
 		parameters,
 		description: content.description,
+		hide_invocation: ensureBoolean(content.hide_invocation),
 		"fi.mau.tail_parameter": onlyIfString(content["fi.mau.tail_parameter"]),
 	}
 }
@@ -581,4 +586,34 @@ export function commandArgsToString(
 
 export function unpackExtensibleText(text?: ExtensibleTextContainer): string {
 	return ensureString(text?.["m.text"]?.find(item => !item.mimetype || item.mimetype === "text/plain")?.body)
+}
+
+export function makeButtonPressEvent(
+	event: MemDBEvent,
+	btn: MSC4604Button,
+	spec: WrappedBotCommand,
+	args?: Record<string, BotArgumentValue>,
+) {
+	const content: Partial<BaseMessageEventContent> = {
+		"org.matrix.msc4391.command": {
+			command: spec.command,
+			arguments: args,
+		},
+		"com.beeper.msc4604.button_press": {
+			button_id: btn.id,
+			event_id: event.event_id,
+		},
+		"m.mentions": {
+			user_ids: [event.sender],
+		},
+		"m.relates_to": event.relation_type === "m.thread" ? {
+			rel_type: "m.thread",
+			event_id: event.relates_to,
+		} : undefined,
+	}
+	if (!spec.hide_invocation) {
+		content.msgtype = "m.text"
+		content.body = commandArgsToString(spec, args ?? getDefaultArguments(spec))
+	}
+	return content
 }

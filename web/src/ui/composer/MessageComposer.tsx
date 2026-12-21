@@ -1056,7 +1056,7 @@ const MessageComposer = () => {
 			<ErrorBoundary thing="command input" wrapperClassName="command-arguments">
 				<CommandInput
 					room={room}
-					state={state}
+					state={state.command}
 					setState={setState}
 				/>
 			</ErrorBoundary>

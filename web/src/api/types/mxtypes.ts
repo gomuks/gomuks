@@ -156,7 +156,7 @@ export interface PinnedEventsContent {
 
 export interface Mentions {
 	user_ids: UserID[]
-	room: boolean
+	room?: boolean
 }
 
 export interface RelatesTo {
@@ -311,6 +311,7 @@ export interface BaseMessageEventContent {
 	"org.matrix.msc1767.audio"?: MSC1767Audio
 	"org.matrix.msc3245.voice"?: Record<string, never>
 	"com.beeper.msc4604.buttons"?: MSC4604Button[]
+	"com.beeper.msc4604.button_press"?: MSC4604ButtonPress
 }
 
 export interface MSC4604Button {
@@ -326,6 +327,11 @@ export interface MSC4604Button {
 	row?: number
 	action?: MSC4604ButtonAction
 	target_users?: UserID[]
+}
+
+export interface MSC4604ButtonPress {
+	button_id: string
+	event_id: EventID
 }
 
 export const msc4604ButtonStyles = ["", "primary", "secondary", "success", "warning", "danger"] as const

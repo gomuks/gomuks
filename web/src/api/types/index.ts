@@ -6,6 +6,7 @@ export * from "./android.ts"
 export {
 	commandArgsToString,
 	getDefaultArguments,
+	makeButtonPressEvent,
 	sanitizeCommand,
 	stringToCommandArgs,
 	unpackExtensibleText,
