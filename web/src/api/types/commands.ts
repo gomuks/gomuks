@@ -565,7 +565,7 @@ export function commandArgsToString(
 	const parts = ["/" + spec.command + spec.source]
 	if (forButton) {
 		const label = ensureString(forButton.label) || ensureString(forButton.id)
-		parts[0] = `Clicked ${quote(label)}`
+		parts[0] = spec.parameters.length > 0 ? `Clicked ${quote(label)}` : label
 	}
 	let i = 0
 	for (const param of spec.parameters) {
