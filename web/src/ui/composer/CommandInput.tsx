@@ -19,6 +19,7 @@ import {
 	BotArgumentValue,
 	BotParameter,
 	BotParameterSchema,
+	MSC4604Button,
 	SingleBotArgumentValue,
 	commandArgsToString,
 	unpackExtensibleText,
@@ -152,10 +153,10 @@ export interface CommandInputProps {
 	room?: RoomStateStore
 	state: CommandState
 	setState: (state: CommandInputData) => void
-	isModal?: boolean
+	forButton?: MSC4604Button
 }
 
-const CommandInput = ({ state, setState, isModal }: CommandInputProps) => {
+const CommandInput = ({ state, setState, forButton }: CommandInputProps) => {
 	const renderedArguments = state.spec.parameters?.map((spec, index) => {
 		return <CommandArgument
 			key={index}
@@ -168,7 +169,7 @@ const CommandInput = ({ state, setState, isModal }: CommandInputProps) => {
 					[spec.key]: val,
 				}
 				setState({
-					text: commandArgsToString(state.spec, inputArgs),
+					text: commandArgsToString(state.spec, inputArgs, forButton),
 					command: {
 						...state,
 						inputArgs,
@@ -177,9 +178,9 @@ const CommandInput = ({ state, setState, isModal }: CommandInputProps) => {
 			}}
 		/>
 	})
-	return <div className={isModal ? "command-arguments-modal" : "command-arguments"}>
+	return <div className={forButton ? "command-arguments-modal" : "command-arguments"}>
 		{renderedArguments}
-		{!isModal && !state.spec.parameters?.length ? "Selected /" + state.spec.command : null}
+		{!forButton && !state.spec.parameters?.length ? "Selected /" + state.spec.command : null}
 	</div>
 }
 

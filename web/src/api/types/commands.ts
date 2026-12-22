@@ -559,9 +559,14 @@ export function stringToCommandArgs(
 export function commandArgsToString(
 	spec: WrappedBotCommand,
 	argValues: Record<string, BotArgumentValue>,
+	forButton?: MSC4604Button,
 ): string {
 	// TODO if spec.source is removed, make sure to sync with the caller in Autocompleter.tsx
 	const parts = ["/" + spec.command + spec.source]
+	if (forButton) {
+		const label = ensureString(forButton.label) || ensureString(forButton.id)
+		parts[0] = `Clicked ${quote(label)}`
+	}
 	let i = 0
 	for (const param of spec.parameters) {
 		const isLast = ++i === (spec.parameters!.length ?? 0)
@@ -578,6 +583,14 @@ export function commandArgsToString(
 			)
 		}
 		if (stringified) {
+			if (forButton) {
+				if (parts.length === 1) {
+					parts.push("with")
+				}
+				stringified = `${param.key}=${stringified}`
+			} else if (param.optional) {
+				stringified = `--${param.key}=${stringified}`
+			}
 			parts.push(stringified)
 		}
 	}
@@ -613,7 +626,7 @@ export function makeButtonPressEvent(
 	}
 	if (!spec.hide_invocation) {
 		content.msgtype = "m.text"
-		content.body = commandArgsToString(spec, args ?? getDefaultArguments(spec))
+		content.body = commandArgsToString(spec, args ?? getDefaultArguments(spec), btn)
 	}
 	return content
 }

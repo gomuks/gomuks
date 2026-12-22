@@ -25,6 +25,7 @@ import {
 } from "@/api/types"
 import ClientContext from "../ClientContext.ts"
 import CommandInput, { CommandInputData } from "../composer/CommandInput.tsx"
+import { ModalCloseContext } from "../modal"
 
 export interface ButtonInputModalProps {
 	event: MemDBEvent
@@ -35,10 +36,11 @@ export interface ButtonInputModalProps {
 
 const ButtonInputModal = ({ event, room, button, command }: ButtonInputModalProps) => {
 	const client = use(ClientContext)!
+	const closeModal = use(ModalCloseContext)
 	const [state, setState] = useState<CommandInputData>(() => {
 		const inputArgs = getDefaultArguments(command)
 		return {
-			text: commandArgsToString(command, inputArgs),
+			text: commandArgsToString(command, inputArgs, button),
 			command: {
 				spec: command,
 				inputArgs,
@@ -48,12 +50,13 @@ const ButtonInputModal = ({ event, room, button, command }: ButtonInputModalProp
 	const doSend = () => {
 		const clickContent = makeButtonPressEvent(event, button, command, state.command.inputArgs)
 		const clickType = command.hide_invocation ? "org.matrix.msc4391.command_invocation" : "m.room.message"
-		client.sendEvent(room.roomID, clickType, clickContent).catch(err => {
-			window.alert(`Failed to send button press event: ${err.message}`)
-		})
+		client.sendEvent(room.roomID, clickType, clickContent).then(
+			() => closeModal(),
+			err => window.alert(`Failed to send button press event: ${err.message}`),
+		)
 	}
 	return <>
-		<CommandInput state={state.command} setState={setState} isModal={true} />
+		<CommandInput state={state.command} setState={setState} forButton={button} />
 		<p>
 			Preview: {state.text}
 		</p>
