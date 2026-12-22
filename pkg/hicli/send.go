@@ -183,7 +183,7 @@ func (h *HiClient) SendMessage(
 	if hasCommand && mentions.Has(cmdspec.FakeGomuksSender) && len(mentions.UserIDs) == 1 {
 		return h.ProcessCommand(ctx, roomID, base.MSC4391BotCommand, base, relatesTo)
 	}
-	var unencrypted bool
+	var encryptionOverride forceEncryptionType
 	var ts int64
 	var rawInputBody bool
 	var perMessageProfile *event.BeeperPerMessageProfile
@@ -214,7 +214,9 @@ Loop:
 			text = parts[2]
 			continue
 		case "/unencrypted":
-			unencrypted = true
+			encryptionOverride = forceUnencrypted
+		case "/encrypted":
+			encryptionOverride = forceEncrypted
 		case "/rawinputbody":
 			rawInputBody = true
 		case "/me":
@@ -228,7 +230,7 @@ Loop:
 	}
 	content, ok := parseTextFormatCommand(text)
 	if !ok && text != "" {
-		hasUnstructuredCommand := unencrypted || rawInputBody || ts != 0 || msgType != event.MsgText ||
+		hasUnstructuredCommand := encryptionOverride != defaultEncryption || rawInputBody || ts != 0 || msgType != event.MsgText ||
 			content.BeeperPerMessageProfile != nil
 		if !hasCommand && strings.HasPrefix(text, "/") && !hasUnstructuredCommand {
 			if strings.HasPrefix(text, "//") {
@@ -299,7 +301,7 @@ Loop:
 		content.MsgType = ""
 		evtType = event.EventSticker
 	}
-	return h.send(ctx, roomID, evtType, &event.Content{Parsed: content, Raw: extra}, origText, unencrypted, false, ts)
+	return h.send(ctx, roomID, evtType, &event.Content{Parsed: content, Raw: extra}, origText, encryptionOverride, false, ts)
 }
 
 func (h *HiClient) MarkRead(ctx context.Context, roomID id.RoomID, eventID id.EventID, receiptType event.ReceiptType, threadID string) error {
@@ -375,7 +377,11 @@ func (h *HiClient) Send(
 	disableEncryption bool,
 	synchronous bool,
 ) (*database.Event, error) {
-	return h.send(ctx, roomID, evtType, content, "", disableEncryption, synchronous, 0)
+	var encryptionOverride forceEncryptionType
+	if disableEncryption {
+		encryptionOverride = forceUnencrypted
+	}
+	return h.send(ctx, roomID, evtType, content, "", encryptionOverride, synchronous, 0)
 }
 
 func (h *HiClient) Resend(ctx context.Context, txnID string) (*database.Event, error) {
@@ -398,13 +404,21 @@ func (h *HiClient) Resend(ctx context.Context, txnID string) (*database.Event, e
 	return dbEvt, nil
 }
 
+type forceEncryptionType int
+
+const (
+	defaultEncryption forceEncryptionType = iota
+	forceEncrypted
+	forceUnencrypted
+)
+
 func (h *HiClient) send(
 	ctx context.Context,
 	roomID id.RoomID,
 	evtType event.Type,
 	content any,
 	overrideEditSource string,
-	disableEncryption bool,
+	forceEncryption forceEncryptionType,
 	synchronous bool,
 	ts int64,
 ) (*database.Event, error) {
@@ -431,7 +445,8 @@ func (h *HiClient) send(
 		dbEvt.Timestamp = jsontime.UMInt(ts)
 		overrideTimestamp = true
 	}
-	if room.EncryptionEvent != nil && evtType != event.EventReaction && !disableEncryption {
+	if (room.EncryptionEvent != nil || forceEncryption == forceEncrypted) &&
+		evtType != event.EventReaction && forceEncryption != forceUnencrypted {
 		dbEvt.Type = event.EventEncrypted.Type
 		dbEvt.DecryptedType = evtType.Type
 		dbEvt.Decrypted, err = json.Marshal(content)

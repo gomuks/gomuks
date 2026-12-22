@@ -43,6 +43,7 @@ const FakeCommands: WrappedBotCommand[] = [
 	makeFakeCommand("me", "Send an m.emote message"),
 	makeFakeCommand("notice", "Send an m.notice message"),
 	makeFakeCommand("unencrypted", "Send an unencrypted message even if the room is encrypted"),
+	makeFakeCommand("encrypted", "Send an encrypted message even if the room is unencrypted"),
 	makeFakeCommand(
 		"rawinputbody", "Use the input text as the body field as-is, rather than re-parsing generated HTML",
 	),
@@ -64,6 +65,7 @@ export function isFakeCommand(text: string): boolean {
 		|| text.startsWith("/htmlmd ")
 		|| text.startsWith("/timestamp ")
 		|| text.startsWith("/unencrypted ")
+		|| text.startsWith("/encrypted ")
 		|| text.startsWith("/rawinputbody ")
 }
 

@@ -315,14 +315,14 @@ type rawArguments struct {
 }
 
 func (h *HiClient) handleCmdRaw(ctx context.Context, roomID id.RoomID, args rawArguments, rel *event.RelatesTo) *database.Event {
-	return h.handleCmdRawInternal(ctx, roomID, args, false, rel)
+	return h.handleCmdRawInternal(ctx, roomID, args, defaultEncryption, rel)
 }
 
 func (h *HiClient) handleCmdUnencryptedRaw(ctx context.Context, roomID id.RoomID, args rawArguments, rel *event.RelatesTo) *database.Event {
-	return h.handleCmdRawInternal(ctx, roomID, args, true, rel)
+	return h.handleCmdRawInternal(ctx, roomID, args, forceUnencrypted, rel)
 }
 
-func (h *HiClient) handleCmdRawInternal(ctx context.Context, roomID id.RoomID, args rawArguments, unencrypted bool, rel *event.RelatesTo) *database.Event {
+func (h *HiClient) handleCmdRawInternal(ctx context.Context, roomID id.RoomID, args rawArguments, encryptionOverride forceEncryptionType, rel *event.RelatesTo) *database.Event {
 	jsonData := json.RawMessage(exstrings.UnsafeBytes(args.JSON))
 	if !json.Valid(jsonData) {
 		return database.MakeFakeEvent(roomID, "Invalid JSON entered")
@@ -341,7 +341,7 @@ func (h *HiClient) handleCmdRawInternal(ctx context.Context, roomID id.RoomID, a
 		}
 		return nil
 	} else {
-		evt, err := h.send(ctx, roomID, event.Type{Type: args.EventType}, jsonData, "", unencrypted, false, 0)
+		evt, err := h.send(ctx, roomID, event.Type{Type: args.EventType}, jsonData, "", encryptionOverride, false, 0)
 		if err != nil {
 			return database.MakeFakeEvent(roomID, fmt.Sprintf("Failed to send event: %s", html.EscapeString(err.Error())))
 		}
@@ -508,7 +508,7 @@ func (h *HiClient) handleCmdPoll(ctx context.Context, roomID id.RoomID, args pol
 			},
 		}
 	}
-	evt, err := h.send(ctx, roomID, event.EventUnstablePollStart, content, "", false, false, 0)
+	evt, err := h.send(ctx, roomID, event.EventUnstablePollStart, content, "", defaultEncryption, false, 0)
 	if err != nil {
 		return database.MakeFakeEvent(roomID, fmt.Sprintf("Failed to send event: %s", html.EscapeString(err.Error())))
 	}
