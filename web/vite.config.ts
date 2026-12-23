@@ -13,7 +13,10 @@ export default defineConfig({
 		rollupOptions: {
 			output: {
 				manualChunks: id => {
-					if (id.includes("node_modules") && !splitDeps.some(dep => id.includes(dep))) {
+					if (
+						id === "\0vite/preload-helper.js"
+						|| (id.includes("node_modules") && !splitDeps.some(dep => id.includes(dep)))
+					) {
 						return "vendor"
 					} else if (id.endsWith("/emoji/data.json")) {
 						return "emoji"
