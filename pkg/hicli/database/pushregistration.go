@@ -47,8 +47,9 @@ func (seq *PushRegistrationQuery) GetAll(ctx context.Context) ([]*PushRegistrati
 type PushType string
 
 const (
-	PushTypeFCM PushType = "fcm"
-	PushTypeWeb PushType = "web"
+	PushTypeFCM  PushType = "fcm"
+	PushTypeWeb  PushType = "web"
+	PushTypeAPNs PushType = "apns"
 )
 
 type EncryptionKey struct {
@@ -67,9 +68,11 @@ type PushRegistration struct {
 	// containing the token and optionally app_id and gateway.
 	// For web push, this is the subscription info as a JSON object
 	// (`endpoint` string and `keys` object with `p256dh` and `auth` strings).
+	// For APNs, this is a JSON object containing the hex-encoded device token as `token`, the bundle ID
+	// as `app_id`, and optionally `gateway` and `sandbox` (true if the token is for the sandbox environment).
 	Data json.RawMessage `json:"data"`
-	// An optional gomuks-specific encryption configuration. Mostly relevant for FCM (and APNs in
-	// the future), as web push has built-in encryption.
+	// An optional gomuks-specific encryption configuration. Required for FCM and APNs,
+	// not necessary for web push, as it has built-in encryption.
 	Encryption EncryptionKey `json:"encryption"`
 	// Unix timestamp (seconds) when the registration should be considered stale.
 	// The frontend should re-register well before this time.

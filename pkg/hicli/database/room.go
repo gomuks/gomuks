@@ -75,6 +75,8 @@ const (
 		INSERT INTO left_room (room_id) VALUES ($1) ON CONFLICT (room_id) DO UPDATE
 			SET mod_timestamp = unixepoch('subsec') * 1000
 	`
+	getTotalUnreadNotificationsQuery = `SELECT COALESCE(SUM(unread_notifications), 0) FROM room`
+
 	getLeftRoomsQuery = `SELECT room_id FROM left_room WHERE mod_timestamp > $1`
 	deleteRoomQuery   = `
 		DELETE FROM room WHERE room_id = $1
@@ -123,6 +125,11 @@ func (rq *RoomQuery) GetAllChangedSince(ctx context.Context, since int64) ([]*Ro
 
 func (rq *RoomQuery) GetAllSpaces(ctx context.Context) ([]*Room, error) {
 	return rq.QueryMany(ctx, getRoomsByTypeQuery, event.RoomTypeSpace)
+}
+
+func (rq *RoomQuery) GetTotalUnreadNotifications(ctx context.Context) (count int, err error) {
+	err = rq.GetDB().QueryRow(ctx, getTotalUnreadNotificationsQuery).Scan(&count)
+	return
 }
 
 func (rq *RoomQuery) Update(ctx context.Context, room *Room) error {

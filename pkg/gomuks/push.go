@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"iter"
 	"net"
 	"net/http"
 	"net/url"
@@ -51,7 +52,9 @@ type PushNotification struct {
 	RawMessages     []json.RawMessage      `json:"messages,omitempty"`
 	ImageAuth       jsoncmd.ImageAuthToken `json:"image_auth,omitempty"`
 	ImageAuthExpiry *jsontime.UnixMilli    `json:"image_auth_expiry,omitempty"`
-	HasImportant    bool                   `json:"-"`
+
+	UnreadCount  *int `json:"unread_count,omitzero"`
+	HasImportant bool `json:"-"`
 }
 
 type PushDismiss struct {
@@ -134,8 +137,30 @@ func (gmx *Gomuks) SendPushNotifications(sync *jsoncmd.SyncComplete) {
 		push.ImageAuth = gmx.generateImageToken(24 * time.Hour)
 		push.ImageAuthExpiry = ptr.Ptr(jsontime.UM(exp))
 	}
-	for notif := range push.Split {
-		gmx.SendPushNotification(ctx, pushRegs, notif)
+	var apnsRegs, otherRegs []*database.PushRegistration
+	for _, reg := range pushRegs {
+		if reg.Type == database.PushTypeAPNs {
+			apnsRegs = append(apnsRegs, reg)
+		} else {
+			otherRegs = append(otherRegs, reg)
+		}
+	}
+	if len(otherRegs) > 0 {
+		for notif := range push.Split(len(push.RawMessages)) {
+			gmx.SendPushNotification(ctx, otherRegs, notif)
+		}
+	}
+	if len(apnsRegs) > 0 {
+		unreadCount, err := gmx.Client.DB.Room.GetTotalUnreadNotifications(ctx)
+		if err != nil {
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to get unread count for push notification")
+		} else {
+			push.UnreadCount = &unreadCount
+		}
+		// iOS apps can only turn each push into a single visible notification.
+		for notif := range push.Split(1) {
+			gmx.SendPushNotification(ctx, apnsRegs, notif)
+		}
 	}
 }
 
@@ -149,36 +174,40 @@ func emitDesktopDismiss(roomID id.RoomID) {
 	fmt.Printf("%s\n", data)
 }
 
-func (pn *PushNotification) Split(yield func(*PushNotification) bool) {
-	const maxSize = 2000
-	currentSize := 0
-	offset := 0
-	hasSound := false
-	for i, msg := range pn.RawMessages {
-		if len(msg) >= maxSize {
-			// This is already checked in SendPushNotifications, so this should never happen
-			panic("push notification message too long")
-		}
-		if currentSize+len(msg) > maxSize {
-			yield(&PushNotification{
-				Dismiss:      pn.Dismiss,
-				RawMessages:  pn.RawMessages[offset:i],
-				ImageAuth:    pn.ImageAuth,
-				HasImportant: hasSound,
-			})
-			offset = i
-			currentSize = 0
-			hasSound = false
-		}
-		currentSize += len(msg)
-		hasSound = hasSound || pn.OrigMessages[i].Sound
+func (pn *PushNotification) slice(start, end int) *PushNotification {
+	return &PushNotification{
+		Dismiss:         pn.Dismiss,
+		RawMessages:     pn.RawMessages[start:end],
+		ImageAuth:       pn.ImageAuth,
+		ImageAuthExpiry: pn.ImageAuthExpiry,
+		UnreadCount:     pn.UnreadCount,
+		HasImportant: slices.ContainsFunc(pn.OrigMessages[start:end], func(msg *PushNewMessage) bool {
+			return msg.Sound
+		}),
 	}
-	yield(&PushNotification{
-		Dismiss:      pn.Dismiss,
-		RawMessages:  pn.RawMessages[offset:],
-		ImageAuth:    pn.ImageAuth,
-		HasImportant: hasSound,
-	})
+}
+
+func (pn *PushNotification) Split(maxMessages int) iter.Seq[*PushNotification] {
+	const maxSize = 2000
+	return func(yield func(*PushNotification) bool) {
+		currentSize := 0
+		offset := 0
+		for i, msg := range pn.RawMessages {
+			if len(msg) >= maxSize {
+				// This is already checked in SendPushNotifications, so this should never happen
+				panic("push notification message too long")
+			}
+			if currentSize+len(msg) > maxSize || i-offset >= maxMessages {
+				if !yield(pn.slice(offset, i)) {
+					return
+				}
+				offset = i
+				currentSize = 0
+			}
+			currentSize += len(msg)
+		}
+		yield(pn.slice(offset, len(pn.RawMessages)))
+	}
 }
 
 func (gmx *Gomuks) SendPushNotification(ctx context.Context, pushRegs []*database.PushRegistration, notif *PushNotification) {
@@ -192,7 +221,7 @@ func (gmx *Gomuks) SendPushNotification(ctx context.Context, pushRegs []*databas
 	if err != nil {
 		log.Err(err).Msg("Failed to marshal push notification")
 		return
-	} else if base64.StdEncoding.EncodedLen(len(rawPayload)) >= 4000 {
+	} else if base64.StdEncoding.EncodedLen(len(rawPayload)) >= 3800 {
 		log.Error().Msg("Generated push payload too long")
 		return
 	}
@@ -229,6 +258,20 @@ func (gmx *Gomuks) SendPushNotification(ctx context.Context, pushRegs []*databas
 				continue
 			}
 			shouldDelete = gmx.SendFCMPush(ctx, token, devicePayload, notif.HasImportant)
+		case database.PushTypeAPNs:
+			if !encrypted {
+				log.Warn().
+					Str("device_id", reg.DeviceID).
+					Msg("APNs push registration doesn't have encryption key")
+				continue
+			}
+			var token WrappedAPNsToken
+			err = json.Unmarshal(reg.Data, &token)
+			if err != nil {
+				log.Err(err).Str("device_id", reg.DeviceID).Msg("Failed to unmarshal APNs token")
+				continue
+			}
+			shouldDelete = gmx.SendAPNsPush(ctx, token, devicePayload, notif)
 		case database.PushTypeWeb:
 			var sub webpush.Subscription
 			err = json.Unmarshal(reg.Data, &sub)
@@ -273,28 +316,38 @@ type PushRequest struct {
 	Payload      []byte `json:"payload"`
 	HighPriority bool   `json:"high_priority"`
 	AppID        string `json:"app_id,omitempty"`
+	Background   bool   `json:"background,omitzero"`
+	Sandbox      bool   `json:"sandbox,omitzero"`
 }
 
 func (gmx *Gomuks) SendFCMPush(ctx context.Context, token WrappedFCMToken, payload []byte, highPriority bool) (shouldDelete bool) {
-	wrappedPayload, _ := json.Marshal(&PushRequest{
+	return gmx.sendToPushGateway(ctx, token.Gateway, "/_gomuks/push/fcm", &PushRequest{
 		Token:        token.Token,
 		Payload:      payload,
 		HighPriority: highPriority,
 		AppID:        token.AppID,
-		// User ID is sent for debugging purposes and logged in the push gateway, but not sent to Google
-		Owner: gmx.Client.Account.UserID.String(),
 	})
-	if token.Gateway != strings.TrimPrefix(gmx.Config.Push.FCMGateway, "https://") &&
-		!slices.Contains(gmx.Config.Push.FCMGatewayWhitelist, token.Gateway) {
-		zerolog.Ctx(ctx).Warn().
-			Str("gateway", token.Gateway).
-			Msg("Push gateway is not whitelisted")
-		return
-	}
+}
+
+func (gmx *Gomuks) SendAPNsPush(ctx context.Context, token WrappedAPNsToken, payload []byte, notif *PushNotification) (shouldDelete bool) {
+	return gmx.sendToPushGateway(ctx, token.Gateway, "/_gomuks/push/apns", &PushRequest{
+		Token:        token.Token,
+		Payload:      payload,
+		HighPriority: notif.HasImportant,
+		AppID:        token.AppID,
+		Background:   len(notif.RawMessages) == 0,
+		Sandbox:      token.Sandbox,
+	})
+}
+
+func (gmx *Gomuks) sendToPushGateway(ctx context.Context, gateway, path string, pushReq *PushRequest) (shouldDelete bool) {
+	// User ID is sent for debugging purposes and logged in the push gateway, but not sent to Google or Apple
+	pushReq.Owner = gmx.Client.Account.UserID.String()
+	wrappedPayload, _ := json.Marshal(pushReq)
 	u := &url.URL{
 		Scheme: "https",
-		Host:   token.Gateway,
-		Path:   "/_gomuks/push/fcm",
+		Host:   gateway,
+		Path:   path,
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(wrappedPayload))
 	if err != nil {
@@ -303,18 +356,18 @@ func (gmx *Gomuks) SendFCMPush(ctx context.Context, token WrappedFCMToken, paylo
 	}
 	resp, err := pushClient.Do(req)
 	if err != nil {
-		zerolog.Ctx(ctx).Err(err).Str("push_token", token.Token).Msg("Failed to send push request")
+		zerolog.Ctx(ctx).Err(err).Str("push_token", pushReq.Token).Msg("Failed to send push request")
 	} else if resp.StatusCode != http.StatusOK {
 		zerolog.Ctx(ctx).Error().
 			Int("status", resp.StatusCode).
-			Str("push_token", token.Token).
+			Str("push_token", pushReq.Token).
 			Msg("Non-200 status while sending push request")
 		shouldDelete = resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone
 	} else {
 		pushID, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
 		zerolog.Ctx(ctx).Debug().
 			Int("status", resp.StatusCode).
-			Str("push_token", token.Token).
+			Str("push_token", pushReq.Token).
 			Bytes("push_id", pushID).
 			Msg("Sent push request")
 	}
@@ -328,6 +381,13 @@ type WrappedFCMToken struct {
 	Token   string `json:"token"`
 	Gateway string `json:"gateway,omitempty"`
 	AppID   string `json:"app_id,omitempty"`
+}
+
+type WrappedAPNsToken struct {
+	Token   string `json:"token"`
+	Gateway string `json:"gateway"`
+	AppID   string `json:"app_id"`
+	Sandbox bool   `json:"sandbox,omitzero"`
 }
 
 func (gmx *Gomuks) SendWebPush(ctx context.Context, sub *webpush.Subscription, payload []byte, important bool) (shouldDelete bool) {

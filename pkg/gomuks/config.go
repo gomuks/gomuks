@@ -55,10 +55,9 @@ type MatrixConfig struct {
 }
 
 type PushConfig struct {
-	FCMGateway          string   `yaml:"fcm_gateway"`
-	FCMGatewayWhitelist []string `yaml:"fcm_gateway_whitelist"`
-	VAPIDPrivateKey     string   `yaml:"vapid_private_key"`
-	VAPIDPublicKey      string   `yaml:"vapid_public_key"`
+	FCMGateway      string `yaml:"fcm_gateway"`
+	VAPIDPrivateKey string `yaml:"vapid_private_key"`
+	VAPIDPublicKey  string `yaml:"vapid_public_key"`
 }
 
 type MediaConfig struct {
@@ -185,10 +184,6 @@ func (gmx *Gomuks) LoadConfig() error {
 		changed = true
 	} else if strings.HasPrefix(gmx.Config.Push.FCMGateway, "https://") {
 		gmx.Config.Push.FCMGateway = strings.TrimPrefix(gmx.Config.Push.FCMGateway, "https://")
-		changed = true
-	}
-	if gmx.Config.Push.FCMGatewayWhitelist == nil {
-		gmx.Config.Push.FCMGatewayWhitelist = []string{"push.gomuks.app"}
 		changed = true
 	}
 	if gmx.Config.Push.VAPIDPrivateKey == "" {
