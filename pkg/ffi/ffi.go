@@ -45,6 +45,7 @@ import (
 	"go.mau.fi/util/dbutil"
 	"go.mau.fi/util/exbytes"
 	"go.mau.fi/util/exerrors"
+	"go.mau.fi/util/exzerolog"
 	"go.mau.fi/util/ptr"
 	"go.mau.fi/zeroconfig"
 	"gopkg.in/yaml.v3"
@@ -59,6 +60,11 @@ import (
 )
 
 var commandNames = map[jsoncmd.Name]*C.char{}
+
+var (
+	loggersLock sync.Mutex
+	loggers     = map[string]*zerolog.Logger{}
+)
 
 func init() {
 	for _, name := range jsoncmd.AllNames {
@@ -162,7 +168,16 @@ func GomuksInit(config C.GomuksBorrowedBuffer) C.GomuksHandle {
 		}
 	}
 	gmx.EventBuffer = gomuks.NewEventBuffer(0)
-	gmx.SetupLog()
+	loggersLock.Lock()
+	loggingConfig := string(exerrors.Must(json.Marshal(gmx.Config.Logging)))
+	if log, ok := loggers[loggingConfig]; ok {
+		gmx.Log = log
+		exzerolog.SetupDefaults(log)
+	} else {
+		gmx.SetupLog()
+		loggers[loggingConfig] = gmx.Log
+	}
+	loggersLock.Unlock()
 	cmdCtx, cancelCmdCtx := context.WithCancel(context.Background())
 	cmdCtx = gmx.Log.WithContext(cmdCtx)
 	gmx.Log.Info().
