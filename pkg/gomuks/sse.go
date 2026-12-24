@@ -133,24 +133,30 @@ func (gmx *Gomuks) HandleSSE(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	log.Debug().Bool("did_resume", resumeData != nil).Msg("Connection initialization complete")
-	imageAuthTicker := time.NewTicker(30 * time.Minute)
-	pingTimer := time.NewTimer(15 * time.Second)
+	pingTicker := time.NewTicker(10 * time.Second)
+	lastWrite := time.Now()
+	lastImageAuthToken := time.Now()
 	for {
 		select {
 		case evt := <-evts:
+			lastWrite = time.Now()
 			err = sw.writeAndFlush(evt, chanToSeq(evts))
 			if err != nil {
 				log.Err(err).Msg("Failed to write outgoing event to client")
 				return
 			}
 			log.Trace().Int64("req_id", evt.RequestID).Msg("Sent outgoing event")
-		case <-imageAuthTicker.C:
-			sendImageAuthToken()
-		case <-pingTimer.C:
-			err = sw.ping()
-			if err != nil {
-				log.Err(err).Msg("Failed to write ping to client")
-				return
+		case <-pingTicker.C:
+			if time.Since(lastImageAuthToken) > 30*time.Minute {
+				lastImageAuthToken = time.Now()
+				sendImageAuthToken()
+			} else if time.Since(lastWrite) > 20*time.Second {
+				lastWrite = time.Now()
+				err = sw.ping()
+				if err != nil {
+					log.Err(err).Msg("Failed to write ping to client")
+					return
+				}
 			}
 		case <-ctx.Done():
 			log.Debug().Err(context.Cause(ctx)).Msg("SSE connection done")
