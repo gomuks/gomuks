@@ -47,6 +47,7 @@ import (
 )
 
 type PushNotification struct {
+	Timestamp       jsontime.UnixMilli     `json:"timestamp"`
 	Dismiss         []PushDismiss          `json:"dismiss,omitempty"`
 	OrigMessages    []*PushNewMessage      `json:"-"`
 	RawMessages     []json.RawMessage      `json:"messages,omitempty"`
@@ -132,6 +133,7 @@ func (gmx *Gomuks) SendPushNotifications(sync *jsoncmd.SyncComplete) {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to get push registrations")
 		return
 	}
+	push.Timestamp = jsontime.UnixMilliNow()
 	if len(push.RawMessages) > 0 {
 		exp := time.Now().Add(24 * time.Hour)
 		push.ImageAuth = gmx.generateImageToken(24 * time.Hour)
@@ -176,6 +178,7 @@ func emitDesktopDismiss(roomID id.RoomID) {
 
 func (pn *PushNotification) slice(start, end int) *PushNotification {
 	return &PushNotification{
+		Timestamp:       pn.Timestamp,
 		Dismiss:         pn.Dismiss,
 		RawMessages:     pn.RawMessages[start:end],
 		ImageAuth:       pn.ImageAuth,
