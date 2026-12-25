@@ -17,6 +17,17 @@ div.widget-container {
 		justify-content: center;
 		align-items: center;
 	}
+
+	&.unloaded {
+		padding: .5rem;
+		box-sizing: border-box;
+		word-break: break-word;
+
+		> button {
+			width: 100%;
+			padding: .5rem;
+		}
+	}
 }
 
 div.widget-popout-iframe-container {
