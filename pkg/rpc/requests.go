@@ -308,6 +308,26 @@ func (gr *GomuksRPC) RTCLivekitDelegateDelayedLeave(ctx context.Context, req *ma
 	return executeRequest(gr, ctx, jsoncmd.RTCLivekitDelegateDelayedLeave, req)
 }
 
+func (gr *GomuksRPC) RTCJoin(ctx context.Context, params *jsoncmd.RTCJoinParams) (*jsoncmd.RTCJoinResponse, error) {
+	return executeRequest(gr, ctx, jsoncmd.RTCJoin, params)
+}
+
+func (gr *GomuksRPC) RTCLeave(ctx context.Context, params *jsoncmd.RTCLeaveParams) error {
+	return executeRequestNoResponse(gr, ctx, jsoncmd.RTCLeave, params)
+}
+
+func (gr *GomuksRPC) RTCSetVideo(ctx context.Context, params *jsoncmd.RTCSetVideoParams) error {
+	return executeRequestNoResponse(gr, ctx, jsoncmd.RTCSetVideo, params)
+}
+
+func (gr *GomuksRPC) RTCSubscribe(ctx context.Context, params *jsoncmd.RTCSubscribeParams) (*mautrix.RespRTCLivekitGetToken, error) {
+	return executeRequest(gr, ctx, jsoncmd.RTCSubscribe, params)
+}
+
+func (gr *GomuksRPC) RTCDecline(ctx context.Context, params *jsoncmd.RTCDeclineParams) error {
+	return executeRequestNoResponse(gr, ctx, jsoncmd.RTCDecline, params)
+}
+
 func (gr *GomuksRPC) GetMediaConfig(ctx context.Context) (*mautrix.RespMediaConfig, error) {
 	return executeRequest(gr, ctx, jsoncmd.GetMediaConfig, nil)
 }

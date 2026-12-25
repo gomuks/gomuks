@@ -27,6 +27,8 @@ func EventTypeName(evt any) Name {
 		return EventEventsDecrypted
 	case *Typing:
 		return EventTyping
+	case *RTCKey:
+		return EventRTCKey
 	case *SendComplete:
 		return EventSendComplete
 	case *ClientState:
@@ -59,6 +61,8 @@ type SyncRoom struct {
 	Receipts map[id.EventID][]*database.Receipt `json:"receipts,omitempty"`
 	// New MSC4354 sticky events that aren't included in timeline.
 	Sticky []database.EventRowID `json:"sticky,omitempty"`
+	// The room's call, if it changed.
+	RTC *RoomRTC `json:"rtc,omitempty"`
 
 	DismissNotifications bool                `json:"dismiss_notifications,omitempty"`
 	Notifications        []*SyncNotification `json:"notifications,omitempty"`
@@ -188,4 +192,53 @@ type RunData struct {
 	VAPIDKey string `json:"vapid_key"`
 	// ListenerID is an ID used to acknowledge events received via server-sent events.
 	ListenerID uint64 `json:"listener_id,omitempty"`
+}
+
+// RoomRTC is the call in a room's default MSC4143 MatrixRTC slot, as sync sends it
+// whenever it changes. The frontend should replace the previous one.
+type RoomRTC struct {
+	// Whether the room's default call slot is open, with the encryption the room requires.
+	// Joining opens it if it isn't.
+	SlotOpen bool `json:"slot_open"`
+	// Whether the room is encrypted. Calls in encrypted rooms must use media encryption,
+	// and calls in unencrypted rooms must not.
+	Encrypted bool `json:"encrypted"`
+	// The joined members, earliest first.
+	Members []*RTCMember `json:"members"`
+	// The newest active MSC4075 invite that the user hasn't acted on, as invites from
+	// different members are coalesced.
+	Invite *RTCInvite `json:"invite,omitempty"`
+	// Whether everyone the user's active invite named declined it (MSC4310), which ends 1:1 calls.
+	Declined bool `json:"declined,omitempty"`
+}
+
+type RTCMember struct {
+	UserID   id.UserID  `json:"user_id"`
+	MemberID string     `json:"member_id"`
+	EventID  id.EventID `json:"event_id"`
+	// The Megolm session of the member event, whose sender is the device keys are exchanged with.
+	SessionID id.SessionID `json:"-"`
+	// The member's MSC4195 LiveKit participant identity.
+	Identity  string              `json:"identity"`
+	Transport *event.RTCTransport `json:"transport,omitempty"`
+	JoinedAt  jsontime.UnixMilli  `json:"joined_at"`
+	ExpiresAt jsontime.UnixMilli  `json:"expires_at"`
+}
+
+type RTCInvite struct {
+	RoomID    id.RoomID          `json:"room_id"`
+	EventID   id.EventID         `json:"event_id"`
+	Sender    id.UserID          `json:"sender"`
+	ExpiresAt jsontime.UnixMilli `json:"expires_at"`
+	// Whether the invite should ring, rather than only notify.
+	Rings bool `json:"rings"`
+}
+
+type RTCKey struct {
+	RoomID   id.RoomID `json:"room_id"`
+	Identity string    `json:"identity"`
+	Index    int       `json:"index"`
+	Key      []byte    `json:"key"`
+	// For the user's own keys, whether to start encrypting with it.
+	Use bool `json:"use,omitempty"`
 }
