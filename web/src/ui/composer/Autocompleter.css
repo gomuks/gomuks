@@ -65,34 +65,34 @@ div.autocompletions, div.command-arguments {
 			object-fit: contain;
 		}
 	}
+}
 
-	&.command-arguments {
-		display: grid;
-		grid-template-columns: auto auto;
-		grid-gap: .25rem;
-		align-items: center;
+div.command-arguments, div.command-arguments-modal {
+	display: grid;
+	grid-template-columns: auto auto;
+	grid-gap: .25rem;
+	align-items: center;
 
-		input[type="checkbox"] {
-			width: 1.5rem;
-			height: 1.5rem;
-			padding: 0;
-			margin: 0;
-			accent-color: var(--primary-color-dark);
+	input[type="checkbox"] {
+		width: 1.5rem;
+		height: 1.5rem;
+		padding: 0;
+		margin: 0;
+		accent-color: var(--primary-color-dark);
+	}
+
+	input[type="text"], input[type="number"] {
+		padding: .25rem;
+		border: 1px solid var(--border-color);
+		border-radius: .25rem;
+
+		&:hover {
+			border-color: var(--primary-color);
 		}
 
-		input[type="text"], input[type="number"] {
-			padding: .25rem;
-			border: 1px solid var(--border-color);
-			border-radius: .25rem;
-
-			&:hover {
-				border-color: var(--primary-color);
-			}
-
-			&:focus {
-				outline: none;
-				border-color: var(--primary-color-dark);
-			}
+		&:focus {
+			outline: none;
+			border-color: var(--primary-color-dark);
 		}
 	}
 }

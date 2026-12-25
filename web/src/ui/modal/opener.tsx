@@ -165,3 +165,25 @@ export function eventReactions(roomCtx: RoomContextData, evt: MemDBEvent): NonNe
 		innerBoxClass: "event-reactions-modal",
 	}
 }
+
+export function copyText(text: string): NonNestableModalState {
+	return {
+		dimmed: true,
+		boxed: true,
+		content: <div className="copy-text-modal" style={{ maxWidth: "40rem" }}>
+			<textarea
+				readOnly
+				value={text}
+				onFocus={e => e.currentTarget.select()}
+				style={{
+					fieldSizing: "content",
+					wordBreak: "break-word",
+					maxWidth: "100%",
+					border: "none",
+					outline: "none",
+					resize: "none",
+				}}
+			/>
+		</div>,
+	}
+}

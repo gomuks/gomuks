@@ -20,6 +20,7 @@ import { getEncryptedMediaURL, getMediaURL } from "@/api/media"
 import { RoomStateStore, usePreference } from "@/api/statestore"
 import { URLPreview as URLPreviewType } from "@/api/types"
 import { ImageContainerSize, calculateMediaSize } from "@/util/mediasize"
+import { ensureNumber, ensureString } from "@/util/validation.ts"
 import ClientContext from "../ClientContext.ts"
 import { LightboxContext } from "../modal"
 import DeleteIcon from "@/icons/delete.svg?react"
@@ -60,17 +61,21 @@ const URLPreview = ({ url, preview, startLoadingPreview, clearPreview, room }: {
 					<ScaleLoader color="var(--primary-color)"/>
 				</div>}
 		</div>
-	}
-
-	if (!preview["og:title"] && !preview["og:image"] && !preview["beeper:image:encryption"]) {
+	} else if (!preview || typeof preview !== "object") {
 		return null
 	}
 
-	const mediaURL = preview["beeper:image:encryption"]
-		? getEncryptedMediaURL(preview["beeper:image:encryption"].url)
+	const imageEncryption = preview["beeper:image:encryption"] ?? preview["matrix:image:encryption"]
+
+	if (!preview["og:title"] && !preview["og:image"] && !imageEncryption) {
+		return null
+	}
+
+	const mediaURL = imageEncryption
+		? getEncryptedMediaURL(imageEncryption.url)
 		: getMediaURL(preview["og:image"])
-	const width = preview["og:image:width"] ?? 1
-	const height = preview["og:image:height"] ?? 1
+	const width = ensureNumber(preview["og:image:width"] ?? 1)
+	const height = ensureNumber(preview["og:image:height"] ?? 1)
 	const aspectRatio = width / height
 	let containerSize: ImageContainerSize | undefined
 	let inline = false
@@ -81,8 +86,8 @@ const URLPreview = ({ url, preview, startLoadingPreview, clearPreview, room }: {
 	const style = calculateMediaSize(preview["og:image:width"], preview["og:image:height"], containerSize)
 	const narrowMedia = Number.parseFloat(`${style.container.width}`) < 224
 
-	const previewingURL = preview["og:url"] ?? preview.matched_url ?? url
-	const title = preview["og:title"] ?? preview["og:url"] ?? previewingURL
+	const previewingURL = ensureString(preview["og:url"] ?? preview["matrix:matched_url"] ?? preview.matched_url ?? url)
+	const title = ensureString(preview["og:title"] ?? preview["og:url"] ?? previewingURL)
 	const onClickContainer = (evt: React.MouseEvent<HTMLDivElement>) => {
 		if (!forceShowImage) {
 			setForceShowImage(true)
@@ -119,7 +124,7 @@ const URLPreview = ({ url, preview, startLoadingPreview, clearPreview, room }: {
 		{clearPreview && <div className="actions">
 			<button onClick={clearPreview}><DeleteIcon/></button>
 		</div>}
-		<div className="description">{preview["og:description"]}</div>
+		<div className="description">{ensureString(preview["og:description"])}</div>
 		{mediaURL && (inline
 			? <div className="inline-media-wrapper">{mediaContainer}</div>
 			: mediaContainer)}

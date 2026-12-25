@@ -41,7 +41,7 @@ const ConfirmModal = <T extends readonly unknown[] = readonly never[]>({
 }: ConfirmProps<T>) => {
 	const [confirming, setConfirming] = useState(false)
 	const closeModal = use(ModalCloseContext)
-	const onConfirmWrapped = (evt: React.FormEvent) => {
+	const onConfirmWrapped = (evt: React.SubmitEvent) => {
 		evt.preventDefault()
 		const res = onConfirm(...confirmArgs)
 		if (res) {

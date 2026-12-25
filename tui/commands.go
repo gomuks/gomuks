@@ -23,6 +23,8 @@ import (
 	"github.com/tidwall/gjson"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/event/cmdschema"
+	"maunium.net/go/mautrix/event/extev"
+	"maunium.net/go/mautrix/id"
 
 	"go.mau.fi/gomuks/pkg/hicli/cmdspec"
 	"go.mau.fi/gomuks/pkg/hicli/jsoncmd"
@@ -41,39 +43,39 @@ const (
 
 var LocalCommands = []*cmdschema.EventContent{{
 	Command:     CmdReply,
-	Description: event.MakeExtensibleText("Reply to an event"),
+	Description: extev.MakeText("Reply to an event"),
 	Parameters: []*cmdschema.Parameter{{
 		Key:         "text",
 		Schema:      cmdschema.PrimitiveTypeString.Schema(),
-		Description: event.MakeExtensibleText("The text to reply with"),
+		Description: extev.MakeText("The text to reply with"),
 		Optional:    true,
 	}},
 	TailParam: "text",
 }, {
 	Command:     CmdReact,
-	Description: event.MakeExtensibleText("React to an event"),
+	Description: extev.MakeText("React to an event"),
 	Parameters: []*cmdschema.Parameter{{
 		Key:         "key",
 		Schema:      cmdschema.PrimitiveTypeString.Schema(),
-		Description: event.MakeExtensibleText("The emoji or other text to react with"),
+		Description: extev.MakeText("The emoji or other text to react with"),
 	}},
 }, {
 	Command:     CmdRedact,
 	Aliases:     []string{"delete"},
-	Description: event.MakeExtensibleText("Redact an event"),
+	Description: extev.MakeText("Redact an event"),
 	Parameters: []*cmdschema.Parameter{{
 		Key:         "reason",
 		Schema:      cmdschema.PrimitiveTypeString.Schema(),
-		Description: event.MakeExtensibleText("The reason for the redaction"),
+		Description: extev.MakeText("The reason for the redaction"),
 		Optional:    true,
 	}},
 	TailParam: "reason",
 }, {
 	Command:     CmdEdit,
-	Description: event.MakeExtensibleText("Start editing an event"),
+	Description: extev.MakeText("Start editing an event"),
 }, {
 	Command:     CmdCopy,
-	Description: event.MakeExtensibleText("Copy text from an event"),
+	Description: extev.MakeText("Copy text from an event"),
 	Parameters: []*cmdschema.Parameter{{
 		Key:          "register",
 		Schema:       cmdschema.Enum("clipboard", "primary"),
@@ -83,7 +85,7 @@ var LocalCommands = []*cmdschema.EventContent{{
 	TailParam: "clipboard",
 }, {
 	Command:     CmdQuit,
-	Description: event.MakeExtensibleText("Quit gomuks terminal"),
+	Description: extev.MakeText("Quit gomuks terminal"),
 }}
 
 func (view *RoomView) allCommands(yield func(command *store.WrappedCommand) bool) {
@@ -118,7 +120,12 @@ func (view *RoomView) ParseCommand(input string) (*event.MessageEventContent, er
 	for cmd := range view.allCommands {
 		if parsed, err := cmd.ParseInput(cmd.Source, cmdSigils, input); parsed != nil {
 			if err == nil {
-				return parsed, nil
+				return &event.MessageEventContent{
+					MsgType:           event.MsgText,
+					Body:              input,
+					Mentions:          &event.Mentions{UserIDs: []id.UserID{cmd.Source}},
+					MSC4391BotCommand: parsed,
+				}, nil
 			} else if firstError == nil {
 				firstError = fmt.Errorf("failed to parse %s: %w", cmd.Command, err)
 			}

@@ -15,7 +15,8 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import React from "react"
 import { MessageEventContent } from "@/api/types"
-import { ensureString, getDisplayname, parseMatrixURI } from "@/util/validation.ts"
+import { ensureString, getDisplayname } from "@/util/validation.ts"
+import { onClickMatrixURI } from "./matrixuri.ts"
 import EventContentProps from "./props.ts"
 
 function isImageElement(elem: EventTarget): elem is HTMLImageElement {
@@ -28,34 +29,6 @@ function isAnchorElement(elem: EventTarget): elem is HTMLAnchorElement {
 
 function isCheckbox(elem: EventTarget): elem is HTMLInputElement {
 	return (elem as HTMLInputElement).tagName === "INPUT" && (elem as HTMLInputElement).type === "checkbox"
-}
-
-function onClickMatrixURI(href: string) {
-	const  uri = parseMatrixURI(href)
-	switch (uri?.identifier[0]) {
-	case "@":
-		return window.mainScreenContext.setRightPanel({
-			type: "user",
-			userID: uri.identifier,
-		})
-	case "!":
-		return window.mainScreenContext.setActiveRoom(uri.identifier, {
-			previewMeta: {
-				via: uri.params.getAll("via"),
-			},
-			openEventID: uri?.eventID,
-		})
-	case "#":
-		return window.client.rpc.resolveAlias(uri.identifier).then(
-			res => window.mainScreenContext.setActiveRoom(res.room_id, {
-				previewMeta: {
-					alias: uri.identifier,
-					via: res.servers.slice(0, 3),
-				},
-			}),
-			err => window.alert(`Failed to resolve room alias ${uri.identifier}: ${err}`),
-		)
-	}
 }
 
 const onClickHTML = (evt: React.MouseEvent<HTMLDivElement>) => {

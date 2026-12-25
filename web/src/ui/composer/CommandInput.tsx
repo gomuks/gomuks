@@ -19,11 +19,12 @@ import {
 	BotArgumentValue,
 	BotParameter,
 	BotParameterSchema,
+	MSC4604Button,
 	SingleBotArgumentValue,
 	commandArgsToString,
 	unpackExtensibleText,
 } from "@/api/types"
-import { ComposerState } from "./MessageComposer.tsx"
+import { CommandState } from "./MessageComposer.tsx"
 
 interface CommandArgumentProps {
 	index: number
@@ -143,37 +144,43 @@ const CommandArgument = ({ index, spec, value, setValue }: CommandArgumentProps)
 	</>
 }
 
-export interface CommandInputProps {
-	room: RoomStateStore
-	state: ComposerState
-	setState: (state: Partial<ComposerState>) => void
+export interface CommandInputData {
+	text: string
+	command: CommandState
 }
 
-const CommandInput = ({ state, setState }: CommandInputProps) => {
-	const cmd = state.command!
-	return <div className="command-arguments">
-		{cmd.spec.parameters?.map((spec, index) => {
-			return <CommandArgument
-				key={index}
-				index={index}
-				spec={spec}
-				value={cmd.inputArgs[spec.key]}
-				setValue={val => {
-					const inputArgs = {
-						...cmd.inputArgs,
-						[spec.key]: val,
-					}
-					setState({
-						text: commandArgsToString(cmd.spec, inputArgs),
-						command: {
-							...cmd,
-							inputArgs,
-						},
-					})
-				}}
-			/>
-		})}
-		{!cmd.spec.parameters?.length ? "Selected /" + cmd.spec.command : null}
+export interface CommandInputProps {
+	room?: RoomStateStore
+	state: CommandState
+	setState: (state: CommandInputData) => void
+	forButton?: MSC4604Button
+}
+
+const CommandInput = ({ state, setState, forButton }: CommandInputProps) => {
+	const renderedArguments = state.spec.parameters?.map((spec, index) => {
+		return <CommandArgument
+			key={index}
+			index={index}
+			spec={spec}
+			value={state.inputArgs[spec.key]}
+			setValue={val => {
+				const inputArgs = {
+					...state.inputArgs,
+					[spec.key]: val,
+				}
+				setState({
+					text: commandArgsToString(state.spec, inputArgs, forButton),
+					command: {
+						...state,
+						inputArgs,
+					},
+				})
+			}}
+		/>
+	})
+	return <div className={forButton ? "command-arguments-modal" : "command-arguments"}>
+		{renderedArguments}
+		{!forButton && !state.spec.parameters?.length ? "Selected /" + state.spec.command : null}
 	</div>
 }
 

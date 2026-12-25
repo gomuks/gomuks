@@ -15,6 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import {
 	ParsedMatrixURI,
+	ensureBoolean,
 	ensureString,
 	ensureStringArray,
 	isEventID,
@@ -27,7 +28,9 @@ import {
 	onlyIfString,
 	parseMatrixURI,
 } from "@/util/validation.ts"
-import {
+import type { MemDBEvent } from "./hitypes.ts"
+import type {
+	BaseMessageEventContent,
 	BotArgumentEventIDValue,
 	BotArgumentRoomIDValue,
 	BotArgumentValue,
@@ -37,6 +40,7 @@ import {
 	BotParameterSchema,
 	BotParameterSchemaType,
 	ExtensibleTextContainer,
+	MSC4604Button,
 	SingleBotArgumentValue,
 	UnknownEventContent,
 	UserID,
@@ -122,6 +126,7 @@ export function sanitizeCommand(stateKey: UserID, content?: UnknownEventContent)
 		aliases: ensureStringArray(content["aliases"]),
 		parameters,
 		description: content.description,
+		hide_invocation: ensureBoolean(content.hide_invocation),
 		"fi.mau.tail_parameter": onlyIfString(content["fi.mau.tail_parameter"]),
 	}
 }
@@ -213,7 +218,7 @@ function getDefaultArgument(schema: BotParameter): BotArgumentValue {
 
 export function getDefaultArguments(spec: WrappedBotCommand): Record<string, BotArgumentValue> {
 	return Object.fromEntries(spec.parameters?.map(param => {
-		return [param.key, param["fi.mau.default_value"] ?? getDefaultArgument(param)]
+		return [param.key, param.static_default_value ?? getDefaultArgument(param)]
 	}) ?? [])
 }
 
@@ -488,7 +493,7 @@ export function stringToCommandArgs(
 					collector.push(arg)
 				}
 			}
-			args[param.key] = collector.length ? collector : param["fi.mau.default_value"] ?? getDefaultArgument(param)
+			args[param.key] = collector.length ? collector : param.static_default_value ?? getDefaultArgument(param)
 		} else {
 			[nextVal, input, wasQuoted] = parseQuoted(input)
 			if ((isLast || isTail) && !wasQuoted && input) {
@@ -503,7 +508,7 @@ export function stringToCommandArgs(
 				return
 			}
 			const parsedVal = stringToArgument(param.schema, nextVal)
-			args[param.key] = parsedVal ?? param["fi.mau.default_value"] ?? getDefaultArgument(param)
+			args[param.key] = parsedVal ?? param.static_default_value ?? getDefaultArgument(param)
 			// For optional parameters that fail to parse, restore the input and try passing it as the next parameter
 			if (parsedVal === null && param.optional && !isLast && !isNamed) {
 				input = origInput.trimStart()
@@ -554,9 +559,14 @@ export function stringToCommandArgs(
 export function commandArgsToString(
 	spec: WrappedBotCommand,
 	argValues: Record<string, BotArgumentValue>,
+	forButton?: MSC4604Button,
 ): string {
 	// TODO if spec.source is removed, make sure to sync with the caller in Autocompleter.tsx
 	const parts = ["/" + spec.command + spec.source]
+	if (forButton) {
+		const label = ensureString(forButton.label) || ensureString(forButton.id)
+		parts[0] = spec.parameters.length > 0 ? `Clicked ${quote(label)}` : label
+	}
 	let i = 0
 	for (const param of spec.parameters) {
 		const isLast = ++i === (spec.parameters!.length ?? 0)
@@ -564,15 +574,23 @@ export function commandArgsToString(
 		let stringified: string | null
 		if (param.schema.schema_type === "array") {
 			stringified = arrayArgumentToString(val, isLast)
-				?? arrayArgumentToString(param["fi.mau.default_value"] ?? getDefaultArgument(param), isLast)
+				?? arrayArgumentToString(param.static_default_value ?? getDefaultArgument(param), isLast)
 		} else {
 			stringified = quote(
 				singleArgumentToString(val)
-				?? singleArgumentToString(param["fi.mau.default_value"]
+				?? singleArgumentToString(param.static_default_value
 					?? getDefaultArgument(param)),
 			)
 		}
 		if (stringified) {
+			if (forButton) {
+				if (parts.length === 1) {
+					parts.push("with")
+				}
+				stringified = `${param.key}=${stringified}`
+			} else if (param.optional) {
+				stringified = `--${param.key}=${stringified}`
+			}
 			parts.push(stringified)
 		}
 	}
@@ -581,4 +599,34 @@ export function commandArgsToString(
 
 export function unpackExtensibleText(text?: ExtensibleTextContainer): string {
 	return ensureString(text?.["m.text"]?.find(item => !item.mimetype || item.mimetype === "text/plain")?.body)
+}
+
+export function makeButtonPressEvent(
+	event: MemDBEvent,
+	btn: MSC4604Button,
+	spec: WrappedBotCommand,
+	args?: Record<string, BotArgumentValue>,
+) {
+	const content: Partial<BaseMessageEventContent> = {
+		"org.matrix.msc4391.command": {
+			command: spec.command,
+			arguments: args,
+		},
+		"com.beeper.msc4604.button_press": {
+			button_id: btn.id,
+			event_id: event.event_id,
+		},
+		"m.mentions": {
+			user_ids: [event.sender],
+		},
+		"m.relates_to": event.relation_type === "m.thread" ? {
+			rel_type: "m.thread",
+			event_id: event.relates_to,
+		} : undefined,
+	}
+	if (!spec.hide_invocation) {
+		content.msgtype = "m.text"
+		content.body = commandArgsToString(spec, args ?? getDefaultArguments(spec), btn)
+	}
+	return content
 }
