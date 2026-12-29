@@ -341,15 +341,11 @@ func (h *HiClient) loadRoomRTC(ctx context.Context, roomID id.RoomID) (*jsoncmd.
 	}) {
 		return nil, nil
 	}
-	plEvt, err := h.DB.CurrentState.Get(ctx, roomID, event.StatePowerLevels, "")
+	pl, err := h.ClientStore.GetPowerLevels(ctx, roomID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get power levels: %w", err)
 	}
 	slot := parseRTCEvent[event.RTCSlotEventContent](slotEvt, event.StateRTCSlot)
-	var pl event.PowerLevelsEventContent
-	if plEvt != nil {
-		_ = json.Unmarshal(plEvt.Content, &pl)
-	}
 	state := rtcRoomState(
 		h.Account.UserID,
 		time.Now(),
@@ -366,7 +362,7 @@ func (h *HiClient) loadRoomRTC(ctx context.Context, roomID id.RoomID) (*jsoncmd.
 			return content.Membership
 		},
 		func(userID id.UserID) bool {
-			return pl.GetUserLevel(userID) >= pl.Notifications.Room()
+			return pl != nil && pl.GetUserLevel(userID) >= pl.Notifications.Room()
 		},
 	)
 	if state.Invite != nil {
