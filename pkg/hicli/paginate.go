@@ -331,6 +331,10 @@ func (h *HiClient) Paginate(ctx context.Context, roomID id.RoomID, maxTimelineID
 			return nil, err
 		}
 	}
+	err = h.DB.Event.FillThreadAggregates(ctx, resp.Events)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fill thread aggregates: %w", err)
+	}
 	resp.RelatedEvents, err = h.collectRelatedEvents(ctx, resp.Events)
 	if err != nil {
 		return nil, err
@@ -353,6 +357,27 @@ func (h *HiClient) collectRelatedEvents(ctx context.Context, events []*database.
 		addedEventIDs.Add(evt.ID)
 		addedEventRowIDs.Add(evt.RowID)
 	}
+	addLastEdit := func(evt *database.Event) error {
+		if evt.LastEditRowID == 0 || addedEventRowIDs.Has(evt.LastEditRowID) {
+			return nil
+		}
+		targetEvt := evt.LastEditRef
+		if targetEvt == nil {
+			var err error
+			targetEvt, err = h.DB.Event.GetByRowID(ctx, evt.LastEditRowID)
+			if err != nil {
+				return fmt.Errorf("failed to get last edit event: %w", err)
+			} else if targetEvt != nil {
+				h.ReprocessExistingEvent(ctx, targetEvt)
+			}
+		}
+		if targetEvt != nil {
+			relatedEvents = append(relatedEvents, targetEvt)
+			addedEventIDs.Add(targetEvt.ID)
+			addedEventRowIDs.Add(targetEvt.RowID)
+		}
+		return nil
+	}
 	for _, evt := range events {
 		if replyTo := evt.GetReplyTo(); replyTo != "" && !addedEventIDs.Has(replyTo) {
 			dbEvt, err := h.DB.Event.GetByID(ctx, evt.RoomID, replyTo)
@@ -365,22 +390,22 @@ func (h *HiClient) collectRelatedEvents(ctx context.Context, events []*database.
 				addedEventRowIDs.Add(dbEvt.RowID)
 			}
 		}
-		if evt.LastEditRowID != 0 && !addedEventRowIDs.Has(evt.LastEditRowID) {
-			targetEvt := evt.LastEditRef
-			if targetEvt == nil {
-				var err error
-				targetEvt, err = h.DB.Event.GetByRowID(ctx, evt.LastEditRowID)
-				if err != nil {
-					return nil, fmt.Errorf("failed to get last edit event: %w", err)
-				} else if targetEvt != nil {
-					h.ReprocessExistingEvent(ctx, targetEvt)
+		if evt.ThreadLatestRowID != 0 && !addedEventRowIDs.Has(evt.ThreadLatestRowID) {
+			dbEvt, err := h.DB.Event.GetByRowID(ctx, evt.ThreadLatestRowID)
+			if err != nil {
+				return nil, fmt.Errorf("failed to get latest event in thread: %w", err)
+			} else if dbEvt != nil {
+				h.ReprocessExistingEvent(ctx, dbEvt)
+				relatedEvents = append(relatedEvents, dbEvt)
+				addedEventIDs.Add(dbEvt.ID)
+				addedEventRowIDs.Add(dbEvt.RowID)
+				if err = addLastEdit(dbEvt); err != nil {
+					return nil, err
 				}
 			}
-			if targetEvt != nil {
-				relatedEvents = append(relatedEvents, targetEvt)
-				addedEventIDs.Add(targetEvt.ID)
-				addedEventRowIDs.Add(targetEvt.RowID)
-			}
+		}
+		if err := addLastEdit(evt); err != nil {
+			return nil, err
 		}
 	}
 	return relatedEvents, nil
@@ -582,6 +607,10 @@ func (h *HiClient) GetEventContext(ctx context.Context, roomID id.RoomID, eventI
 	allEvents[0] = wrappedResp.Event
 	allEvents = append(allEvents, wrappedResp.Before...)
 	allEvents = append(allEvents, wrappedResp.After...)
+	err = h.DB.Event.FillThreadAggregates(ctx, allEvents)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fill thread aggregates: %w", err)
+	}
 	wrappedResp.RelatedEvents, err = h.collectRelatedEvents(ctx, allEvents)
 	if err != nil {
 		return nil, err
@@ -643,6 +672,10 @@ func (h *HiClient) PaginateManual(
 	}
 	if len(decryptionQueue) > 0 {
 		h.WakeupRequestQueue()
+	}
+	err = h.DB.Event.FillThreadAggregates(ctx, wrappedResp.Events)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fill thread aggregates: %w", err)
 	}
 	wrappedResp.RelatedEvents, err = h.collectRelatedEvents(ctx, wrappedResp.Events)
 	if err != nil {

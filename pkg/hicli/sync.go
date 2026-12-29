@@ -21,6 +21,7 @@ import (
 	"github.com/tidwall/sjson"
 	"go.mau.fi/util/emojirunes"
 	"go.mau.fi/util/exgjson"
+	"go.mau.fi/util/exmaps"
 	"go.mau.fi/util/exzerolog"
 	"go.mau.fi/util/jsontime"
 	"go.mau.fi/util/ptr"
@@ -862,7 +863,33 @@ func (h *HiClient) processEvent(
 	checkDB bool,
 ) (*database.Event, error) {
 	latestEdit := evt.Unsigned.Relations.GetLatestEdit()
+	thread := evt.Unsigned.Relations.GetThread()
 	evt.Unsigned.Relations = nil // we don't want to save this to the database
+	processThread := func(dbEvt *database.Event) {
+		if thread == nil {
+			return
+		}
+		var dbLatest *database.Event
+		if latest := thread.LatestEvent; latest != nil && (latest.RoomID == "" || latest.RoomID == evt.RoomID) {
+			latest.RoomID = evt.RoomID
+			var err error
+			dbLatest, err = h.processEvent(ctx, latest, llSummary, decryptionQueue, true)
+			if err != nil {
+				zerolog.Ctx(ctx).Warn().Err(err).
+					Stringer("event_id", evt.ID).
+					Msg("Failed to process latest event in thread")
+				dbLatest = nil
+			} else if dbLatest.RedactedBy != "" {
+				return
+			}
+		}
+		err := h.DB.Event.UpdateThread(ctx, dbEvt, thread.Count, dbLatest)
+		if err != nil {
+			zerolog.Ctx(ctx).Warn().Err(err).
+				Stringer("event_id", evt.ID).
+				Msg("Failed to update thread aggregation")
+		}
+	}
 	processLatestEdit := func(dbEvt *database.Event) error {
 		if latestEdit != nil && (latestEdit.RoomID == "" || latestEdit.RoomID == evt.RoomID) {
 			latestEdit.RoomID = evt.RoomID
@@ -886,6 +913,7 @@ func (h *HiClient) processEvent(
 		if err != nil {
 			return nil, fmt.Errorf("failed to check if event %s exists: %w", evt.ID, err)
 		} else if dbEvt != nil && checkDB {
+			processThread(dbEvt)
 			return dbEvt, processLatestEdit(dbEvt)
 		} else if dbEvt != nil {
 			oldLocalContent = dbEvt.LocalContent
@@ -934,6 +962,7 @@ func (h *HiClient) processEvent(
 	if err != nil {
 		return dbEvt, err
 	}
+	processThread(dbEvt)
 	if decryptedMautrixEvt != nil {
 		h.cacheMedia(ctx, decryptedMautrixEvt, dbEvt.RowID)
 	} else {
@@ -1042,6 +1071,21 @@ func (h *HiClient) processStateAndTimeline(
 		}
 		return dbEvt, nil
 	}
+	// The thread's latest event is added too, as it may not be one the frontend has, like after a redaction
+	addThreadRoot := func(rootID id.EventID) error {
+		root, err := addOldEvent(0, rootID)
+		if err != nil || root == nil || root.ThreadLatestRowID == 0 {
+			return err
+		} else if _, alreadyAdded := addedEvents[root.ThreadLatestRowID]; alreadyAdded {
+			return nil
+		}
+		latest, err := addOldEvent(root.ThreadLatestRowID, "")
+		if err != nil || latest == nil || latest.LastEditRowID == 0 {
+			return err
+		}
+		_, err = addOldEvent(latest.LastEditRowID, "")
+		return err
+	}
 	processRedaction := func(evt *event.Event) error {
 		dbEvt, err := addOldEvent(0, evt.Redacts)
 		if err != nil {
@@ -1058,6 +1102,11 @@ func (h *HiClient) processStateAndTimeline(
 			if err != nil {
 				return fmt.Errorf("failed to get relation target of redaction target: %w", err)
 			}
+		} else if dbEvt.RelationType == event.RelThread {
+			err = addThreadRoot(dbEvt.RelatesTo)
+			if err != nil {
+				return fmt.Errorf("failed to get thread root of redaction target: %w", err)
+			}
 		}
 		if updatedRoom.PreviewEventRowID == dbEvt.RowID || (updatedRoom.PreviewEventRowID == 0 && room.PreviewEventRowID == dbEvt.RowID) {
 			updatedRoom.PreviewEventRowID = 0
@@ -1065,9 +1114,24 @@ func (h *HiClient) processStateAndTimeline(
 		}
 		return nil
 	}
+	threadsWithAggregates := make(exmaps.Set[id.EventID])
+	for _, evt := range timeline.Events {
+		if evt.Unsigned.Relations.GetThread() != nil {
+			threadsWithAggregates.Add(evt.ID)
+		}
+	}
 	megolmSessionDiscarded := false
 	processNewEvent := func(evt *event.Event, isTimeline, isUnread bool) (database.EventRowID, error) {
 		evt.RoomID = room.ID
+		if isTimeline && evt.StateKey == nil {
+			relatesTo, relType := database.GetRelatesToFromBytes(evt.Content.VeryRaw)
+			if relType == event.RelThread && !threadsWithAggregates.Has(relatesTo) {
+				err := h.DB.Event.IncrementThreadCount(ctx, room.ID, relatesTo, evt.ID, evt.Unsigned.TransactionID)
+				if err != nil {
+					return -1, fmt.Errorf("failed to increment thread count: %w", err)
+				}
+			}
+		}
 		dbEvt, err := h.processEvent(ctx, evt, summary, decryptionQueue, false)
 		if err != nil {
 			return -1, err
@@ -1123,6 +1187,12 @@ func (h *HiClient) processStateAndTimeline(
 			_, err = addOldEvent(0, replyTo)
 			if err != nil {
 				return -1, fmt.Errorf("failed to get reply target of event: %w", err)
+			}
+		}
+		if dbEvt.RelationType == event.RelThread {
+			err = addThreadRoot(dbEvt.RelatesTo)
+			if err != nil {
+				return -1, fmt.Errorf("failed to get thread root of event: %w", err)
 			}
 		}
 		return dbEvt.RowID, nil
