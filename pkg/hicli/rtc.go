@@ -840,6 +840,8 @@ func (h *HiClient) leaveRTC(ctx context.Context) {
 				log.Err(err).Msg("Failed to leave the call, sending the scheduled leave instead")
 				action = event.DelayActionSend
 			}
+		} else {
+			action = event.DelayActionSend
 		}
 		_, err := h.Client.UpdateDelayedEvent(ctx, &mautrix.ReqUpdateDelayedEvent{DelayID: call.delayID, Action: action})
 		if err != nil {
