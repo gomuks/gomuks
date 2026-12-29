@@ -20,11 +20,11 @@ import {
 	IWidget,
 	Widget as WrappedWidget,
 } from "matrix-widget-api"
-import { memo } from "react"
+import { memo, useState } from "react"
 import type Client from "@/api/client"
 import type { RoomStateStore, WidgetListener } from "@/api/statestore"
 import type { MemDBEvent, RoomID, SyncToDevice } from "@/api/types"
-import { getDisplayname } from "@/util/validation"
+import { ensureString, getDisplayname } from "@/util/validation"
 import PermissionPrompt from "./PermissionPrompt"
 import { memDBEventToIRoomEvent } from "./util"
 import GomuksWidgetDriver from "./widgetDriver"
@@ -265,6 +265,22 @@ const makeWidget = ({ room, info, client, noPermissionPrompt }: WidgetProps) => 
 }
 
 const ReactWidget = (props: WidgetProps) => {
+	const [loaded, setLoaded] = useState(false)
+	if (!loaded && !props.noPermissionPrompt) {
+		let url: URL | null = null
+		try {
+			url = new URL(props.info.url)
+		} catch {}
+		if (!url || url.protocol !== "https:") {
+			return <div className="widget-container unloaded">
+				Invalid widget URL <code>{ensureString(props.info.url)}</code>
+			</div>
+		}
+		return <div className="widget-container unloaded">
+			Load widget from <code>{url.toString()}</code>?
+			<button onClick={() => setLoaded(true)}>Allow</button>
+		</div>
+	}
 	return <div className="widget-container" ref={(elem) => {
 		if (!elem) {
 			return
