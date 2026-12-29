@@ -56,6 +56,9 @@ type PushNotification struct {
 
 	UnreadCount  *int `json:"unread_count,omitzero"`
 	HasImportant bool `json:"-"`
+
+	// When the call that the push rings for expires. Only set for pushes containing a single ringing call.
+	RingsUntil time.Time `json:"-"`
 }
 
 type PushDismiss struct {
@@ -81,6 +84,7 @@ var DisablePush = false
 func (gmx *Gomuks) SendPushNotifications(sync *jsoncmd.SyncComplete) {
 	var ctx context.Context
 	var push PushNotification
+	var calls []*PushNotification
 	for _, room := range sync.Rooms {
 		if room.DismissNotifications && len(push.Dismiss) < 10 {
 			push.Dismiss = append(push.Dismiss, PushDismiss{RoomID: room.Meta.ID})
@@ -116,11 +120,20 @@ func (gmx *Gomuks) SendPushNotifications(sync *jsoncmd.SyncComplete) {
 					Msg("Push notification too long")
 				continue
 			}
+			if msg.shouldRing() {
+				calls = append(calls, &PushNotification{
+					RawMessages:  []json.RawMessage{msgJSON},
+					HasImportant: true,
+					RingsUntil:   msg.Call.ExpiresAt.Time,
+				})
+				continue
+			}
 			push.RawMessages = append(push.RawMessages, msgJSON)
 			push.OrigMessages = append(push.OrigMessages, msg)
 		}
 	}
-	if len(push.Dismiss) == 0 && len(push.RawMessages) == 0 {
+	hasNonCalls := len(push.Dismiss) > 0 || len(push.RawMessages) > 0
+	if !hasNonCalls && len(calls) == 0 {
 		return
 	}
 	if ctx == nil {
@@ -134,7 +147,7 @@ func (gmx *Gomuks) SendPushNotifications(sync *jsoncmd.SyncComplete) {
 		return
 	}
 	push.Timestamp = jsontime.UnixMilliNow()
-	if len(push.RawMessages) > 0 {
+	if len(push.RawMessages) > 0 || len(calls) > 0 {
 		exp := time.Now().Add(24 * time.Hour)
 		push.ImageAuth = gmx.generateImageToken(24 * time.Hour)
 		push.ImageAuthExpiry = ptr.Ptr(jsontime.UM(exp))
@@ -147,20 +160,34 @@ func (gmx *Gomuks) SendPushNotifications(sync *jsoncmd.SyncComplete) {
 			otherRegs = append(otherRegs, reg)
 		}
 	}
+	apnsPush := push
+	if len(apnsRegs) > 0 {
+		unreadCount, err := gmx.Client.DB.Room.GetTotalUnreadNotifications(ctx)
+		if err != nil {
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to get unread count for push notification")
+		} else {
+			apnsPush.UnreadCount = &unreadCount
+		}
+	}
+	for _, call := range calls {
+		call.Timestamp = push.Timestamp
+		call.ImageAuth = push.ImageAuth
+		call.ImageAuthExpiry = push.ImageAuthExpiry
+		gmx.SendPushNotification(ctx, otherRegs, call)
+		call.UnreadCount = apnsPush.UnreadCount
+		gmx.SendPushNotification(ctx, apnsRegs, call)
+	}
+	if !hasNonCalls {
+		return
+	}
 	if len(otherRegs) > 0 {
 		for notif := range push.Split(len(push.RawMessages)) {
 			gmx.SendPushNotification(ctx, otherRegs, notif)
 		}
 	}
 	if len(apnsRegs) > 0 {
-		unreadCount, err := gmx.Client.DB.Room.GetTotalUnreadNotifications(ctx)
-		if err != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to get unread count for push notification")
-		} else {
-			push.UnreadCount = &unreadCount
-		}
 		// iOS apps can only turn each push into a single visible notification.
-		for notif := range push.Split(1) {
+		for notif := range apnsPush.Split(1) {
 			gmx.SendPushNotification(ctx, apnsRegs, notif)
 		}
 	}
@@ -260,7 +287,7 @@ func (gmx *Gomuks) SendPushNotification(ctx context.Context, pushRegs []*databas
 				log.Err(err).Str("device_id", reg.DeviceID).Msg("Failed to unmarshal FCM token")
 				continue
 			}
-			shouldDelete = gmx.SendFCMPush(ctx, token, devicePayload, notif.HasImportant)
+			shouldDelete = gmx.SendFCMPush(ctx, token, devicePayload, notif)
 		case database.PushTypeAPNs:
 			if !encrypted {
 				log.Warn().
@@ -273,6 +300,17 @@ func (gmx *Gomuks) SendPushNotification(ctx context.Context, pushRegs []*databas
 			if err != nil {
 				log.Err(err).Str("device_id", reg.DeviceID).Msg("Failed to unmarshal APNs token")
 				continue
+			}
+			if !notif.RingsUntil.IsZero() && token.VoIPToken != "" {
+				voipTokenInvalid := gmx.SendAPNsVoIPPush(ctx, token, devicePayload, notif)
+				if !voipTokenInvalid {
+					continue
+				}
+				log.Debug().Str("device_id", reg.DeviceID).Msg("Removing VoIP push token as gateway returned 404")
+				err = gmx.Client.DB.PushRegistration.RemoveVoIPToken(ctx, reg.DeviceID, token.VoIPToken)
+				if err != nil {
+					log.Err(err).Msg("Failed to remove VoIP push token")
+				}
 			}
 			shouldDelete = gmx.SendAPNsPush(ctx, token, devicePayload, notif)
 		case database.PushTypeWeb:
@@ -314,21 +352,24 @@ func encryptPush(payload, key []byte) ([]byte, error) {
 }
 
 type PushRequest struct {
-	Token        string `json:"token"`
-	Owner        string `json:"owner"`
-	Payload      []byte `json:"payload"`
-	HighPriority bool   `json:"high_priority"`
-	AppID        string `json:"app_id,omitempty"`
-	Background   bool   `json:"background,omitzero"`
-	Sandbox      bool   `json:"sandbox,omitzero"`
+	Token        string        `json:"token"`
+	Owner        string        `json:"owner"`
+	Payload      []byte        `json:"payload"`
+	HighPriority bool          `json:"high_priority"`
+	AppID        string        `json:"app_id,omitempty"`
+	Background   bool          `json:"background,omitzero"`
+	Sandbox      bool          `json:"sandbox,omitzero"`
+	VoIP         bool          `json:"voip,omitzero"`
+	Expiration   jsontime.Unix `json:"expiration,omitzero"`
 }
 
-func (gmx *Gomuks) SendFCMPush(ctx context.Context, token WrappedFCMToken, payload []byte, highPriority bool) (shouldDelete bool) {
+func (gmx *Gomuks) SendFCMPush(ctx context.Context, token WrappedFCMToken, payload []byte, notif *PushNotification) (shouldDelete bool) {
 	return gmx.sendToPushGateway(ctx, token.Gateway, "/_gomuks/push/fcm", &PushRequest{
 		Token:        token.Token,
 		Payload:      payload,
-		HighPriority: highPriority,
+		HighPriority: notif.HasImportant,
 		AppID:        token.AppID,
+		Expiration:   jsontime.U(notif.RingsUntil),
 	})
 }
 
@@ -340,6 +381,21 @@ func (gmx *Gomuks) SendAPNsPush(ctx context.Context, token WrappedAPNsToken, pay
 		AppID:        token.AppID,
 		Background:   len(notif.RawMessages) == 0,
 		Sandbox:      token.Sandbox,
+		Expiration:   jsontime.U(notif.RingsUntil),
+	})
+}
+
+// SendAPNsVoIPPush sends a call through PushKit. iOS requires apps to report an incoming call for every VoIP push,
+// so this must not be used for anything other than ringing.
+func (gmx *Gomuks) SendAPNsVoIPPush(ctx context.Context, token WrappedAPNsToken, payload []byte, notif *PushNotification) (tokenInvalid bool) {
+	return gmx.sendToPushGateway(ctx, token.Gateway, "/_gomuks/push/apns", &PushRequest{
+		Token:        token.VoIPToken,
+		Payload:      payload,
+		HighPriority: true,
+		AppID:        token.AppID,
+		Sandbox:      token.Sandbox,
+		VoIP:         true,
+		Expiration:   jsontime.U(notif.RingsUntil),
 	})
 }
 
@@ -387,10 +443,11 @@ type WrappedFCMToken struct {
 }
 
 type WrappedAPNsToken struct {
-	Token   string `json:"token"`
-	Gateway string `json:"gateway"`
-	AppID   string `json:"app_id"`
-	Sandbox bool   `json:"sandbox,omitzero"`
+	Token     string `json:"token"`
+	VoIPToken string `json:"voip_token,omitempty"`
+	Gateway   string `json:"gateway"`
+	AppID     string `json:"app_id"`
+	Sandbox   bool   `json:"sandbox,omitzero"`
 }
 
 func (gmx *Gomuks) SendWebPush(ctx context.Context, sub *webpush.Subscription, payload []byte, important bool) (shouldDelete bool) {

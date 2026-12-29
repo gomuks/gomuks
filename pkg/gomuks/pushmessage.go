@@ -59,16 +59,17 @@ type PushNewMessage struct {
 	Reply   bool   `json:"reply,omitzero"`
 	Sound   bool   `json:"sound,omitzero"`
 
-	// Set for MSC4075 call invites
-	Call *PushCall `json:"call,omitempty"`
+	Call *PushCall `json:"call,omitzero"`
 }
 
 type PushCall struct {
 	ExpiresAt jsontime.UnixMilli `json:"expires_at,omitzero"`
-	// Whether the caller withdrew it, as they hung up before anyone answered
-	Ended bool `json:"ended,omitzero"`
-	// Whether the invite should ring, rather than only notify, as MSC4075 suggests in DMs
-	Rings bool `json:"rings,omitzero"`
+	Ended     bool               `json:"ended,omitzero"`
+	Rings     bool               `json:"rings,omitzero"`
+}
+
+func (pnm *PushNewMessage) shouldRing() bool {
+	return pnm.Sound && pnm.Call != nil && pnm.Call.Rings && !pnm.Call.Ended
 }
 
 func (gmx *Gomuks) getFilePath(ctx context.Context, url string) string {
@@ -188,16 +189,14 @@ func (gmx *Gomuks) formatPushNotificationMessage(ctx context.Context, notif *jso
 	var content event.MessageEventContent
 	var call *PushCall
 	if evtType == event.EventUnstableRTCInvite {
-		// Only those the room's call state would take, so pushes ring for the calls that do in sync
 		invite, withdrawal := hicli.ParseRTCInvite(evtType, rawContent)
 		if invite == nil {
 			return nil
 		}
-		// Withdrawn invites are still sent, so clients can stop ringing, but expired ones aren't
 		call = &PushCall{Ended: withdrawal}
 		if !call.Ended {
 			expiresAt := invite.ExpiresAt(notif.Event.Timestamp.Time)
-			if time.Now().After(expiresAt) {
+			if time.Until(expiresAt) < 2*time.Second {
 				return nil
 			}
 			call.ExpiresAt = jsontime.UM(expiresAt)
@@ -241,13 +240,8 @@ func (gmx *Gomuks) formatPushNotificationMessage(ctx context.Context, notif *jso
 	}
 	text := notif.Event.LocalContent.PreviewText
 	if call != nil {
-		// MSC4075 suggests ringing in direct chats, and only notifying elsewhere
-		dmUserID, _ := gmx.Client.GetDMUserID(ctx, notif.Room.ID)
-		call.Rings = dmUserID != ""
+		call.Rings = isDM
 		text = "Started a call"
-		if call.Rings {
-			text = "Is calling you"
-		}
 	}
 	senderUser := gmx.getNotificationUser(ctx, notif.Room.ID, notif.Event.Sender)
 	var pmp NotificationUser
