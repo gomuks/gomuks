@@ -179,6 +179,7 @@ func New(rawDB, cryptoDB *dbutil.Database, log zerolog.Logger, pickleKey []byte,
 		EventHandler: evtHandler,
 	}
 	c.API = &JSONAPI{HiClient: c}
+	c.rtc.stopCtx, c.rtc.stop = context.WithCancel(context.Background())
 	if cryptoDB != rawDB {
 		c.CryptoDB = cryptoDB
 	}

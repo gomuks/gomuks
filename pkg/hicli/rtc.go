@@ -43,6 +43,8 @@ const (
 	rtcLeaveDelay          = 15 * time.Second
 	rtcRestartLeaveEvery   = 5 * time.Second
 
+	rtcStopTimeout = 2 * time.Second
+
 	rtcInviteLifetime = 90 * time.Second
 
 	rtcUseKeyDelay = 5 * time.Second
@@ -60,6 +62,9 @@ const (
 var errNoDeviceList = errors.New("server didn't return any devices")
 
 type rtcState struct {
+	stopCtx context.Context
+	stop    context.CancelFunc
+
 	lock sync.Mutex
 	call *rtcCall
 	// The room of the call, which can be read without waiting for a join to finish
@@ -316,6 +321,15 @@ func rtcRoomState(
 	return state
 }
 
+func (rs *rtcState) untilStop(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	unregister := context.AfterFunc(rs.stopCtx, cancel)
+	return ctx, func() {
+		unregister()
+		cancel()
+	}
+}
+
 func (h *HiClient) getRoomsWithRTC(ctx context.Context) []id.RoomID {
 	rooms, err := h.DB.Event.GetRoomsWithRTC(ctx)
 	if err != nil {
@@ -514,10 +528,12 @@ func (h *HiClient) sendRTCInvite(ctx context.Context, roomID id.RoomID, invite *
 
 // JoinRTC joins the call in a room, starting one if there isn't one, and leaving any other call.
 func (h *HiClient) JoinRTC(ctx context.Context, roomID id.RoomID, video bool) (*jsoncmd.RTCJoinResponse, error) {
+	ctx, cancel := h.rtc.untilStop(ctx)
+	defer cancel()
 	h.rtc.lock.Lock()
 	defer h.rtc.lock.Unlock()
 	if h.rtc.call != nil {
-		h.leaveRTC(context.WithoutCancel(ctx))
+		h.leaveRTC(ctx)
 	}
 	log := zerolog.Ctx(ctx).With().Stringer("room_id", roomID).Logger()
 	ctx = log.WithContext(ctx)
@@ -582,12 +598,12 @@ func (h *HiClient) JoinRTC(ctx context.Context, roomID id.RoomID, video bool) (*
 	if err = h.frontends.claimCall(getFrontendID(ctx)); err != nil {
 		return nil, err
 	}
-	loopCtx, stop := context.WithCancel(log.WithContext(context.Background()))
+	loopCtx, stop := h.rtc.untilStop(log.WithContext(context.Background()))
 	call.stop = stop
 	h.rtc.call = call
 	h.rtc.callRoom.Store(&roomID)
 	fail := func(err error) (*jsoncmd.RTCJoinResponse, error) {
-		h.leaveRTC(context.WithoutCancel(ctx))
+		h.leaveRTC(ctx)
 		return nil, err
 	}
 
@@ -720,7 +736,7 @@ func (h *HiClient) LeaveRTC(ctx context.Context, memberID string) {
 	h.rtc.lock.Lock()
 	defer h.rtc.lock.Unlock()
 	if h.rtc.call != nil && h.rtc.call.memberID == memberID {
-		h.leaveRTC(context.WithoutCancel(ctx))
+		h.leaveRTC(ctx)
 	}
 }
 
@@ -733,7 +749,7 @@ func (h *HiClient) leaveAbandonedRTC(ctx context.Context, call *rtcCall) {
 		return
 	}
 	zerolog.Ctx(ctx).Warn().Msg("Leaving call as the frontend that was in it is gone")
-	h.leaveRTC(context.WithoutCancel(ctx))
+	h.leaveRTC(ctx)
 }
 
 // ResumeRTC makes the calling frontend the one that's in the current call and returns the media keys,
@@ -787,6 +803,8 @@ func (h *HiClient) SubscribeRTC(ctx context.Context, roomID id.RoomID, transport
 // SetRTCVideo updates whether the user is sending video in the call with the given member ID,
 // which MSC4196 suggests disclosing as the membership's intent.
 func (h *HiClient) SetRTCVideo(ctx context.Context, memberID string, video bool) error {
+	ctx, cancel := h.rtc.untilStop(ctx)
+	defer cancel()
 	h.rtc.lock.Lock()
 	defer h.rtc.lock.Unlock()
 	call := h.rtc.call
@@ -807,6 +825,11 @@ func (h *HiClient) leaveRTC(ctx context.Context) {
 	if call == nil {
 		return
 	}
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	defer context.AfterFunc(h.rtc.stopCtx, func() {
+		time.AfterFunc(rtcStopTimeout, cancel)
+	})()
 	h.rtc.call = nil
 	h.rtc.callRoom.Store(nil)
 	h.frontends.releaseCall()
@@ -855,10 +878,9 @@ func (h *HiClient) leaveRTC(ctx context.Context) {
 
 // stopRTC leaves the call and stops tracking calls, for when the client stops.
 func (h *HiClient) stopRTC() {
-	ctx, cancel := context.WithTimeout(h.Log.WithContext(context.Background()), 2*time.Second)
-	defer cancel()
+	h.rtc.stop()
 	h.rtc.lock.Lock()
-	h.leaveRTC(ctx)
+	h.leaveRTC(h.Log.WithContext(context.Background()))
 	h.rtc.lock.Unlock()
 	h.rtc.stateLock.Lock()
 	defer h.rtc.stateLock.Unlock()
@@ -917,6 +939,8 @@ func rtcOthers(call *rtcCall, members []*jsoncmd.RTCMember) []*jsoncmd.RTCMember
 // membership ended, e.g. because the SFU noticed that the frontend is gone or the slot was closed. It reads the latest
 // state instead of taking members as a parameter, because calls to it may run out of order.
 func (h *HiClient) rtcMembersChanged(ctx context.Context, roomID id.RoomID) {
+	ctx, cancel := h.rtc.untilStop(ctx)
+	defer cancel()
 	h.rtc.lock.Lock()
 	defer h.rtc.lock.Unlock()
 	call := h.rtc.call
@@ -1211,6 +1235,8 @@ func (h *HiClient) sendRTCKey(ctx context.Context, call *rtcCall) {
 	zerolog.Ctx(ctx).Err(err).Stringer("retry_in", delay).Msg("Failed to send call key to all members")
 	ctx = context.WithoutCancel(ctx)
 	call.retryKeySend = time.AfterFunc(delay, func() {
+		ctx, cancel := h.rtc.untilStop(ctx)
+		defer cancel()
 		h.rtc.lock.Lock()
 		defer h.rtc.lock.Unlock()
 		if h.rtc.call == call {
