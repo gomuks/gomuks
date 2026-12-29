@@ -1,4 +1,4 @@
--- v0 -> v34 (compatible with v10+): Latest revision
+-- v0 -> v35 (compatible with v10+): Latest revision
 CREATE TABLE account (
 	user_id        TEXT    NOT NULL PRIMARY KEY,
 	device_id      TEXT    NOT NULL,
@@ -510,6 +510,7 @@ CREATE TABLE current_state (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX current_state_shared_rooms_idx ON current_state (state_key)
 	WHERE event_type='m.room.member' AND membership='join';
+CREATE INDEX current_state_rtc_slot_idx ON current_state (room_id) WHERE event_type='m.rtc.slot';
 
 CREATE TABLE receipt (
 	room_id      TEXT    NOT NULL,

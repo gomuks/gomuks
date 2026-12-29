@@ -151,18 +151,19 @@ func (eq *EventQuery) GetFailedByMegolmSessionID(ctx context.Context, roomID id.
 }
 
 const getRoomsWithRTCQuery = `
-	SELECT room_id FROM current_state WHERE event_type = $1
+	SELECT room_id FROM current_state WHERE event_type = 'm.rtc.slot'
 	UNION
 	SELECT room_id FROM event
 	WHERE sticky_duration IS NOT NULL AND timestamp > $2 AND timestamp + sticky_duration > $3
-		AND (type LIKE 'm.rtc.%' OR decrypted_type LIKE 'm.rtc.%' OR type = $4 OR decrypted_type = $4)
+		AND (COALESCE(decrypted_type, type) LIKE 'm.rtc.%' OR COALESCE(decrypted_type, type) = 'org.matrix.msc4075.rtc.notification')
 `
 
 // GetRoomsWithRTC returns the rooms that have a MatrixRTC slot or active MatrixRTC sticky events.
 func (eq *EventQuery) GetRoomsWithRTC(ctx context.Context) ([]id.RoomID, error) {
 	rows, err := eq.GetDB().Query(
-		ctx, getRoomsWithRTCQuery, event.StateRTCSlot.Type,
-		time.Now().Add(-event.MaxStickyDuration).UnixMilli(), time.Now().UnixMilli(), event.EventUnstableRTCInvite.Type,
+		ctx, getRoomsWithRTCQuery,
+		time.Now().Add(-event.MaxStickyDuration).UnixMilli(),
+		time.Now().UnixMilli(),
 	)
 	return dbutil.NewRowIterWithError(rows, dbutil.ScanSingleColumn[id.RoomID], err).AsList()
 }
