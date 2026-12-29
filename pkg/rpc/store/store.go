@@ -81,6 +81,7 @@ func (gs *GomuksStore) shouldHideRoom(entry *database.Room) bool {
 	case "support.feline.policy.lists.msc.v1":
 	case "m.policy":
 	case "org.matrix.msc3417.call":
+	case "de.gematik.tim.roomtype.default.v1":
 	}
 	if entry.Tombstone.GetReplacementRoom() != "" {
 		replStore, ok := gs.rooms[entry.Tombstone.ReplacementRoom]
