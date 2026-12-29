@@ -1079,7 +1079,11 @@ func (h *HiClient) processStateAndTimeline(
 		} else if _, alreadyAdded := addedEvents[root.ThreadLatestRowID]; alreadyAdded {
 			return nil
 		}
-		_, err = addOldEvent(root.ThreadLatestRowID, "")
+		latest, err := addOldEvent(root.ThreadLatestRowID, "")
+		if err != nil || latest == nil || latest.LastEditRowID == 0 {
+			return err
+		}
+		_, err = addOldEvent(latest.LastEditRowID, "")
 		return err
 	}
 	processRedaction := func(evt *event.Event) error {

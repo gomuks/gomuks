@@ -357,6 +357,27 @@ func (h *HiClient) collectRelatedEvents(ctx context.Context, events []*database.
 		addedEventIDs.Add(evt.ID)
 		addedEventRowIDs.Add(evt.RowID)
 	}
+	addLastEdit := func(evt *database.Event) error {
+		if evt.LastEditRowID == 0 || addedEventRowIDs.Has(evt.LastEditRowID) {
+			return nil
+		}
+		targetEvt := evt.LastEditRef
+		if targetEvt == nil {
+			var err error
+			targetEvt, err = h.DB.Event.GetByRowID(ctx, evt.LastEditRowID)
+			if err != nil {
+				return fmt.Errorf("failed to get last edit event: %w", err)
+			} else if targetEvt != nil {
+				h.ReprocessExistingEvent(ctx, targetEvt)
+			}
+		}
+		if targetEvt != nil {
+			relatedEvents = append(relatedEvents, targetEvt)
+			addedEventIDs.Add(targetEvt.ID)
+			addedEventRowIDs.Add(targetEvt.RowID)
+		}
+		return nil
+	}
 	for _, evt := range events {
 		if replyTo := evt.GetReplyTo(); replyTo != "" && !addedEventIDs.Has(replyTo) {
 			dbEvt, err := h.DB.Event.GetByID(ctx, evt.RoomID, replyTo)
@@ -378,24 +399,13 @@ func (h *HiClient) collectRelatedEvents(ctx context.Context, events []*database.
 				relatedEvents = append(relatedEvents, dbEvt)
 				addedEventIDs.Add(dbEvt.ID)
 				addedEventRowIDs.Add(dbEvt.RowID)
-			}
-		}
-		if evt.LastEditRowID != 0 && !addedEventRowIDs.Has(evt.LastEditRowID) {
-			targetEvt := evt.LastEditRef
-			if targetEvt == nil {
-				var err error
-				targetEvt, err = h.DB.Event.GetByRowID(ctx, evt.LastEditRowID)
-				if err != nil {
-					return nil, fmt.Errorf("failed to get last edit event: %w", err)
-				} else if targetEvt != nil {
-					h.ReprocessExistingEvent(ctx, targetEvt)
+				if err = addLastEdit(dbEvt); err != nil {
+					return nil, err
 				}
 			}
-			if targetEvt != nil {
-				relatedEvents = append(relatedEvents, targetEvt)
-				addedEventIDs.Add(targetEvt.ID)
-				addedEventRowIDs.Add(targetEvt.RowID)
-			}
+		}
+		if err := addLastEdit(evt); err != nil {
+			return nil, err
 		}
 	}
 	return relatedEvents, nil
