@@ -14,7 +14,7 @@ require (
 	github.com/chzyer/readline v1.5.1
 	github.com/coder/websocket v1.8.16
 	github.com/disintegration/imaging v1.6.2
-	github.com/gabriel-vasile/mimetype v1.4.16
+	github.com/gabriel-vasile/mimetype v1.4.17
 	github.com/gdamore/tcell/v2 v2.9.0
 	github.com/klauspost/compress v1.21.0
 	github.com/lithammer/fuzzysearch v1.1.8
@@ -24,13 +24,13 @@ require (
 	github.com/rivo/uniseg v0.4.7
 	github.com/rs/zerolog v1.35.1
 	github.com/strukturag/libheif v1.23.7
-	github.com/tidwall/gjson v1.21.3
+	github.com/tidwall/gjson v1.22.2
 	github.com/tidwall/sjson v1.2.12
 	github.com/yuin/goldmark v1.8.8
 	github.com/zyedidia/clipboard v1.0.4
 	go.mau.fi/goheif v0.1.0
 	go.mau.fi/mauview v0.3.0
-	go.mau.fi/util v0.12.1-0.20261216160501-f1666fa6a536
+	go.mau.fi/util v0.12.1-0.20261217232855-ca98c6701c22
 	go.mau.fi/webp v0.3.0
 	go.mau.fi/zeroconfig v0.2.0
 	golang.org/x/crypto v0.62.0
@@ -41,7 +41,7 @@ require (
 	gopkg.in/toast.v1 v1.0.0-20180812000517-0a84660828b2
 	gopkg.in/yaml.v3 v3.0.1
 	maunium.net/go/mauflag v1.0.0
-	maunium.net/go/mautrix v0.34.1-0.20261219212146-9bdcebb18931
+	maunium.net/go/mautrix v0.34.1-0.20261223143515-2c867a290cd2
 	mvdan.cc/xurls/v2 v2.7.0
 )
 
@@ -57,8 +57,8 @@ require (
 	github.com/nu7hatch/gouuid v0.0.0-20131221200532-179d4d0c4d8d // indirect
 	github.com/petermattis/goid v0.0.0-20261216001037-62aa10022a66 // indirect
 	github.com/rs/xid v1.6.0 // indirect
-	github.com/tidwall/match v1.2.0 // indirect
-	github.com/tidwall/pretty v1.3.1 // indirect
+	github.com/tidwall/match v1.2.3 // indirect
+	github.com/tidwall/pretty v1.3.2 // indirect
 	golang.org/x/exp v0.0.0-20261214193729-c46b427933ef // indirect
 	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/term v0.49.0 // indirect
