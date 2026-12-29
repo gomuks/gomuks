@@ -111,3 +111,8 @@ type RTCJoinResponse struct {
 	// Whether media must be encrypted. The keys are sent as `rtc_key` events.
 	Encrypted bool `json:"encrypted"`
 }
+
+type RTCResumeResponse struct {
+	// The latest media keys of all members, oldest first for each member.
+	Keys []RTCKey `json:"keys"`
+}

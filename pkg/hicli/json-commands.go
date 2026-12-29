@@ -202,6 +202,8 @@ func (h *HiClient) handleJSONCommand(ctx context.Context, req *JSONCommand) (any
 		return jsoncmd.RTCLivekitDelegateDelayedLeave.RunCtx(ctx, req.Data, h.API.RTCLivekitDelegateDelayedLeave)
 	case jsoncmd.ReqRTCJoin:
 		return jsoncmd.RTCJoin.RunCtx(ctx, req.Data, h.API.RTCJoin)
+	case jsoncmd.ReqRTCResume:
+		return jsoncmd.RTCResume.RunCtx(ctx, req.Data, h.API.RTCResume)
 	case jsoncmd.ReqRTCLeave:
 		return jsoncmd.RTCLeave.RunCtx(ctx, req.Data, h.API.RTCLeave)
 	case jsoncmd.ReqRTCSetVideo:
@@ -799,6 +801,7 @@ func (h *JSONAPI) RegisterHomeserverPush(ctx context.Context, params *mautrix.Pu
 }
 
 func (h *JSONAPI) ListenToDevice(ctx context.Context, listen bool) (bool, error) {
+	// TODO make this per-frontend
 	return h.ToDeviceInSync.Swap(listen), nil
 }
 
@@ -820,6 +823,10 @@ func (h *JSONAPI) RTCLivekitDelegateDelayedLeave(ctx context.Context, req *mautr
 
 func (h *JSONAPI) RTCJoin(ctx context.Context, params *jsoncmd.RTCJoinParams) (*jsoncmd.RTCJoinResponse, error) {
 	return h.JoinRTC(ctx, params.RoomID, params.Video)
+}
+
+func (h *JSONAPI) RTCResume(ctx context.Context, params *jsoncmd.RTCResumeParams) (*jsoncmd.RTCResumeResponse, error) {
+	return h.ResumeRTC(ctx, params.MemberID)
 }
 
 func (h *JSONAPI) RTCLeave(ctx context.Context, params *jsoncmd.RTCLeaveParams) error {

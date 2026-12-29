@@ -312,6 +312,10 @@ func (gr *GomuksRPC) RTCJoin(ctx context.Context, params *jsoncmd.RTCJoinParams)
 	return executeRequest(gr, ctx, jsoncmd.RTCJoin, params)
 }
 
+func (gr *GomuksRPC) RTCResume(ctx context.Context, params *jsoncmd.RTCResumeParams) (*jsoncmd.RTCResumeResponse, error) {
+	return executeRequest(gr, ctx, jsoncmd.RTCResume, params)
+}
+
 func (gr *GomuksRPC) RTCLeave(ctx context.Context, params *jsoncmd.RTCLeaveParams) error {
 	return executeRequestNoResponse(gr, ctx, jsoncmd.RTCLeave, params)
 }

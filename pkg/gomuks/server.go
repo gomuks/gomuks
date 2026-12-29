@@ -468,7 +468,20 @@ func (gmx *Gomuks) ExecCommand(w http.ResponseWriter, r *http.Request) {
 		mautrix.MBadJSON.WithMessage("Request body is not valid JSON").Write(w)
 		return
 	}
+	listenerID := hicli.UnknownFrontendID
+	if q.Has("listener_id") {
+		listenerID, err = strconv.ParseUint(q.Get("listener_id"), 10, 64)
+		if err != nil {
+			mautrix.MInvalidParam.WithMessage("Invalid listener ID").Write(w)
+			return
+		} else if q.Get("run_id") != strconv.FormatInt(runID, 10) {
+			mautrix.MBadState.WithMessage("Run ID mismatch").Write(w)
+			return
+		}
+		gmx.Client.FrontendSeen(listenerID)
+	}
 	respData, respErr := gmx.execBuffer.Do(r.Context(), txnID, func(ctx context.Context) (json.RawMessage, *mautrix.RespError) {
+		ctx = hicli.WithFrontendID(ctx, listenerID)
 		resp := gmx.Client.SubmitJSONCommand(ctx, &hicli.JSONCommand{
 			Command: jsoncmd.Name(r.PathValue("command")),
 			Data:    reqPayload,

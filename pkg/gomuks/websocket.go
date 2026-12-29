@@ -53,8 +53,9 @@ func (gmx *Gomuks) parseSocketParams(q url.Values) (resumeFrom, lastServerTS, re
 	resumeRunID, _ = strconv.ParseInt(q.Get("run_id"), 10, 64)
 	if resumeRunID != runID {
 		resumeFrom = 0
+		prevListenerID = 0
 	}
-	if prevListenerID != 0 && resumeRunID == runID {
+	if prevListenerID != 0 {
 		gmx.EventBuffer.ClearListenerLastAckedID(prevListenerID)
 	}
 	return
@@ -130,6 +131,7 @@ func (gmx *Gomuks) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 		cancel()
 		if listenerID != 0 {
 			gmx.EventBuffer.Unsubscribe(listenerID)
+			gmx.Client.FrontendDisconnected(listenerID)
 		}
 		_ = conn.CloseNow()
 		close(evts)
@@ -164,6 +166,7 @@ func (gmx *Gomuks) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 			}()
 		}
 	})
+	gmx.Client.FrontendConnected(listenerID, prevListenerID)
 	didResume := resumeData != nil
 
 	lastDataReceived := &atomic.Int64{}
@@ -259,7 +262,7 @@ func (gmx *Gomuks) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 				gmx.EventBuffer.SetLastAckedID(listenerID, pingData.LastReceivedID)
 			}
 		} else {
-			resp = gmx.Client.SubmitJSONCommand(ctx, cmd)
+			resp = gmx.Client.SubmitJSONCommand(hicli.WithFrontendID(ctx, listenerID), cmd)
 		}
 		if ctx.Err() != nil {
 			return
@@ -325,6 +328,7 @@ func (gmx *Gomuks) HandleWebsocket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		lastDataReceived.Store(time.Now().UnixMilli())
+		gmx.Client.FrontendSeen(listenerID)
 		var cmd hicli.JSONCommand
 		err = json.NewDecoder(reader).Decode(&cmd)
 		if err != nil {

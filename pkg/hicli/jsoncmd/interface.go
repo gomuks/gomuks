@@ -82,6 +82,7 @@ type GomuksAPI interface {
 	RTCLivekitGetToken(ctx context.Context, req *mautrix.ReqRTCLivekitGetToken) (*mautrix.RespRTCLivekitGetToken, error)
 	RTCLivekitDelegateDelayedLeave(ctx context.Context, req *mautrix.ReqRTCLivekitDelegateDelayedLeave) (*mautrix.RespRTCLivekitDelegateDelayedLeave, error)
 	RTCJoin(ctx context.Context, params *RTCJoinParams) (*RTCJoinResponse, error)
+	RTCResume(ctx context.Context, params *RTCResumeParams) (*RTCResumeResponse, error)
 	RTCLeave(ctx context.Context, params *RTCLeaveParams) error
 	RTCSetVideo(ctx context.Context, params *RTCSetVideoParams) error
 	RTCSubscribe(ctx context.Context, params *RTCSubscribeParams) (*mautrix.RespRTCLivekitGetToken, error)

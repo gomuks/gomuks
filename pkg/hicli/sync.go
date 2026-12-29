@@ -101,13 +101,13 @@ func (h *HiClient) preProcessSyncResponse(ctx context.Context, resp *mautrix.Res
 		switch content := evt.Content.Parsed.(type) {
 		case *event.EncryptedEventContent:
 			unhandledDecrypted := h.Crypto.HandleEncryptedEvent(ctx, evt)
-			// Decrypted events aren't marked as to-device, so only the type name can be compared
-			if unhandledDecrypted != nil && unhandledDecrypted.Type.Type == event.ToDeviceRTCEncryptionKey.Type {
-				rtcEvt := &event.Event{Sender: evt.Sender, Type: event.ToDeviceRTCEncryptionKey, Content: unhandledDecrypted.Content}
-				if err := rtcEvt.Content.ParseRaw(rtcEvt.Type); err == nil || errors.Is(err, event.ErrContentAlreadyParsed) {
-					go h.handleRTCKey(context.WithoutCancel(ctx), rtcEvt, unhandledDecrypted.SenderDevice, unhandledDecrypted.SenderKey)
-				}
-			} else if unhandledDecrypted != nil && listenToDevice {
+			if unhandledDecrypted == nil {
+				continue
+			}
+			if rtcKey, ok := unhandledDecrypted.Content.Parsed.(*event.RTCEncryptionKeyEventContent); ok {
+				go h.handleRTCKey(context.WithoutCancel(ctx), unhandledDecrypted, rtcKey)
+			}
+			if listenToDevice {
 				syncTD = append(syncTD, &jsoncmd.SyncToDevice{
 					Sender:    evt.Sender,
 					Type:      unhandledDecrypted.Type,
@@ -355,7 +355,7 @@ func (h *HiClient) processSyncResponse(ctx context.Context, resp *mautrix.RespSy
 				panic(fmt.Errorf("sync invariant error: changedDMs wasn't cleared, but room %s was added to response", roomID))
 			}
 			syncCtx.evt.Rooms[roomID] = &jsoncmd.SyncRoom{Meta: existingRoomData}
-			// Invites ring in DMs only
+			// Call invites ring in DMs only, so a changed DM user changes them too
 			syncCtx.changedRTC = append(syncCtx.changedRTC, roomID)
 		}
 	}
@@ -1338,7 +1338,7 @@ func (h *HiClient) processStateAndTimeline(
 		if !syncRoomChanged {
 			room = nil
 		}
-		// Invites ring in DMs only, so a changed DM user changes them too
+		// Call invites ring in DMs only, so a changed DM user changes them too
 		if updatedRoom.DMUserID != nil || slices.ContainsFunc(allNewEvents, affectsRTC) {
 			syncCtx.changedRTC = append(syncCtx.changedRTC, roomID)
 		}

@@ -477,9 +477,9 @@ type LocalContent struct {
 	PushRuleID string `json:"push_rule_id,omitempty"`
 	// Whether this MatrixRTC member event renews a membership its sender already had,
 	// rather than joining.
-	RTCRenewal bool `json:"rtc_renewal,omitempty"`
+	RTCRenewal bool `json:"rtc_renewal,omitzero"`
 	// Whether this MatrixRTC member event joins a call nobody else was in.
-	RTCStart bool `json:"rtc_start,omitempty"`
+	RTCStart bool `json:"rtc_start,omitzero"`
 }
 
 func (c *LocalContent) GetPushRuleID() string {

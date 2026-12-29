@@ -45,9 +45,12 @@ func (gr *GomuksRPC) Connect(ctx context.Context) error {
 	wsURL := gr.BuildRawURL(GomuksURLPath{"websocket"})
 	wsURL.Scheme = strings.Replace(wsURL.Scheme, "http", "ws", 1)
 	query := url.Values{}
-	if gr.runID != "" && gr.lastReqID != 0 {
+	if gr.runID != "" {
 		query.Set("run_id", gr.runID)
-		query.Set("last_received_event", strconv.FormatInt(gr.lastReqID, 10))
+		query.Set("prev_listener_id", strconv.FormatUint(gr.listenerID, 10))
+		if gr.lastReqID != 0 {
+			query.Set("last_received_event", strconv.FormatInt(gr.lastReqID, 10))
+		}
 	}
 	wsURL.RawQuery = query.Encode()
 	zerolog.Ctx(ctx).Info().Stringer("url", wsURL).Msg("Connecting to websocket")
@@ -277,6 +280,8 @@ func parseEvent(ctx context.Context, evt *jsoncmd.Container[json.RawMessage]) an
 		data = &jsoncmd.EventsDecrypted{}
 	case jsoncmd.EventTyping:
 		data = &jsoncmd.Typing{}
+	case jsoncmd.EventRTCKey:
+		data = &jsoncmd.RTCKey{}
 	case jsoncmd.EventSendComplete:
 		data = &jsoncmd.SendComplete{}
 	case jsoncmd.EventClientState:
@@ -349,6 +354,7 @@ func (gr *GomuksRPC) readLoopItem(ctx context.Context, log *zerolog.Logger, ws *
 		switch typedCmd := parsedCmd.(type) {
 		case *jsoncmd.RunData:
 			gr.runID = typedCmd.RunID
+			gr.listenerID = typedCmd.ListenerID
 		}
 		we := wrappedEvent{Data: parsedCmd, ReqID: cmd.RequestID}
 		select {

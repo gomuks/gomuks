@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -23,6 +24,7 @@ import (
 	"go.mau.fi/util/jsontime"
 	"go.mau.fi/util/random"
 	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/crypto"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -31,7 +33,8 @@ import (
 )
 
 const (
-	rtcRenewEvery = 50 * time.Minute
+	rtcRenewEvery      = 50 * time.Minute
+	rtcRenewRetryEvery = 30 * time.Second
 
 	// MSC4195 recommends at least an hour for delegated leaves
 	rtcDelegatedLeaveDelay = time.Hour
@@ -45,12 +48,18 @@ const (
 	rtcRotateKeyEvery = 30 * time.Minute
 	// Members who join within this time of a rotation get the current key instead of a new rotation
 	rtcRotationGracePeriod = 10 * time.Second
+
+	rtcKeyRetryMinDelay = 2 * time.Second
+	rtcKeyRetryMaxDelay = 5 * time.Minute
+	// Frontends only need the newest keys, but others may still be using the ones before them
+	rtcMaxStoredKeys = 8
 )
 
+var errNoDeviceList = errors.New("server didn't return any devices")
+
 type rtcState struct {
-	lock    sync.Mutex
-	call    *rtcCall
-	devices map[id.EventID]*id.Device
+	lock sync.Mutex
+	call *rtcCall
 	// The room of the call, which can be read without waiting for a join to finish
 	callRoom atomic.Pointer[id.RoomID]
 
@@ -70,6 +79,8 @@ type rtcCall struct {
 	delayID       id.DelayID
 	membership    *event.RTCMemberEventContent
 	memberEventID id.EventID
+	// Whether the membership has been received from the server, after which it disappearing ends the call
+	seenOwnMembership bool
 	// When the invite sent on starting the call expires, until someone answers it
 	inviteExpires time.Time
 
@@ -78,15 +89,20 @@ type rtcCall struct {
 	keyCreated time.Time
 	useKey     *time.Timer
 	others     []*jsoncmd.RTCMember
+	// The identities of the members who have been sent the current key
+	keySentTo       map[string]bool
+	keySendFailures int
+	retryKeySend    *time.Timer
+	// The latest keys of all members by identity, for frontends that missed the events
+	keys map[string][]jsoncmd.RTCKey
 	// Keys received before the sender's member event
 	pending []*rtcKey
 }
 
 type rtcKey struct {
-	sender   id.UserID
-	device   id.DeviceID
-	memberID string
-	content  *event.RTCEncryptionKeyEventContent
+	sender    id.UserID
+	senderKey id.SenderKey
+	content   *event.RTCEncryptionKeyEventContent
 }
 
 func parseRTCEvent[T any](evt *database.Event, evtType event.Type) *T {
@@ -370,13 +386,13 @@ func (h *HiClient) updateRoomRTC(ctx context.Context, roomID id.RoomID, force bo
 	if h.stopping {
 		return nil
 	}
+	h.rtc.stateLock.Lock()
+	defer h.rtc.stateLock.Unlock()
 	state, err := h.loadRoomRTC(ctx, roomID)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Stringer("room_id", roomID).Msg("Failed to work out call state")
 		return nil
 	}
-	h.rtc.stateLock.Lock()
-	defer h.rtc.stateLock.Unlock()
 	if h.rtc.sent == nil {
 		h.rtc.sent = make(map[id.RoomID]*jsoncmd.RoomRTC)
 		h.rtc.expiryTimers = make(map[id.RoomID]*time.Timer)
@@ -498,7 +514,7 @@ func (h *HiClient) JoinRTC(ctx context.Context, roomID id.RoomID, video bool) (*
 	h.rtc.lock.Lock()
 	defer h.rtc.lock.Unlock()
 	if h.rtc.call != nil {
-		h.leaveRTC(ctx)
+		h.leaveRTC(context.WithoutCancel(ctx))
 	}
 	log := zerolog.Ctx(ctx).With().Stringer("room_id", roomID).Logger()
 	ctx = log.WithContext(ctx)
@@ -560,17 +576,20 @@ func (h *HiClient) JoinRTC(ctx context.Context, roomID id.RoomID, video bool) (*
 		encrypted: state.Encrypted,
 		keyIndex:  -1,
 	}
+	if err = h.frontends.claimCall(getFrontendID(ctx)); err != nil {
+		return nil, err
+	}
 	loopCtx, stop := context.WithCancel(log.WithContext(context.Background()))
 	call.stop = stop
 	h.rtc.call = call
 	h.rtc.callRoom.Store(&roomID)
 	fail := func(err error) (*jsoncmd.RTCJoinResponse, error) {
-		h.leaveRTC(ctx)
+		h.leaveRTC(context.WithoutCancel(ctx))
 		return nil, err
 	}
 
 	// Schedule the leave first to ensure there's never a membership without one, and a short one,
-	// kept from being sent until the SFU takes over, so that if Nexus dies at any point, even
+	// kept from being sent until the SFU takes over, so that if gomuks dies at any point, even
 	// while joining, the membership ends within seconds rather than when a delegated one would
 	if call.delayID, err = h.scheduleRTCLeave(ctx, call, rtcLeaveDelay); err != nil {
 		return fail(fmt.Errorf("failed to schedule leaving the call: %w", err))
@@ -582,6 +601,10 @@ func (h *HiClient) JoinRTC(ctx context.Context, roomID id.RoomID, video bool) (*
 	}
 	shortDelayID := call.delayID
 	go repeat(restartCtx, rtcRestartLeaveEvery, func(ctx context.Context) {
+		if h.frontends.callOwnerGone() {
+			h.leaveAbandonedRTC(ctx, call)
+			return
+		}
 		_, err := h.Client.UpdateDelayedEvent(ctx, &mautrix.ReqUpdateDelayedEvent{DelayID: shortDelayID, Action: event.DelayActionRestart})
 		if err != nil && ctx.Err() == nil {
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to restart leaving the call")
@@ -604,10 +627,12 @@ func (h *HiClient) JoinRTC(ctx context.Context, roomID id.RoomID, video bool) (*
 	if err = h.sendRTCMembership(ctx, call); err != nil {
 		return fail(fmt.Errorf("failed to join the call: %w", err))
 	}
-	go h.repeatInRTC(loopCtx, call, rtcRenewEvery, func(ctx context.Context) {
+	go h.repeatInRTC(loopCtx, call, rtcRenewEvery, func(ctx context.Context) time.Duration {
 		if err := h.sendRTCMembership(ctx, call); err != nil {
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to renew call membership")
+			return rtcRenewRetryEvery
 		}
+		return rtcRenewEvery
 	})
 
 	token, err := h.Client.RTCLivekitGetToken(ctx, &mautrix.ReqRTCLivekitGetToken{
@@ -641,9 +666,14 @@ func (h *HiClient) JoinRTC(ctx context.Context, roomID id.RoomID, video bool) (*
 			// Only the user's own homeserver can delegate, other SFUs keep restarting the short one here
 			log.Debug().Err(err).Msg("Couldn't delegate leaving the call, restarting it here")
 		} else {
-			stopRestarting()
-			_, _ = h.Client.UpdateDelayedEvent(ctx, &mautrix.ReqUpdateDelayedEvent{DelayID: shortDelayID, Action: event.DelayActionCancel})
 			call.delayID = delegatedID
+			_, err = h.Client.UpdateDelayedEvent(ctx, &mautrix.ReqUpdateDelayedEvent{DelayID: shortDelayID, Action: event.DelayActionCancel})
+			if err != nil {
+				// It would end the call if it was sent, so keep restarting it
+				log.Warn().Err(err).Msg("Failed to cancel the leave that was replaced by a delegated one")
+			} else {
+				stopRestarting()
+			}
 		}
 	}
 
@@ -667,9 +697,10 @@ func (h *HiClient) JoinRTC(ctx context.Context, roomID id.RoomID, video bool) (*
 
 	call.others = rtcOthers(call, state.Members)
 	if call.encrypted {
-		h.rotateRTCKey(ctx, call, call.others, false)
-		go h.repeatInRTC(loopCtx, call, rtcRotateKeyEvery, func(ctx context.Context) {
-			h.rotateRTCKey(ctx, call, call.others, true)
+		h.rotateRTCKey(ctx, call, false)
+		go h.repeatInRTC(loopCtx, call, rtcRotateKeyEvery, func(ctx context.Context) time.Duration {
+			h.rotateRTCKey(ctx, call, true)
+			return rtcRotateKeyEvery
 		})
 	}
 	return &jsoncmd.RTCJoinResponse{
@@ -686,8 +717,38 @@ func (h *HiClient) LeaveRTC(ctx context.Context, memberID string) {
 	h.rtc.lock.Lock()
 	defer h.rtc.lock.Unlock()
 	if h.rtc.call != nil && h.rtc.call.memberID == memberID {
-		h.leaveRTC(ctx)
+		h.leaveRTC(context.WithoutCancel(ctx))
 	}
+}
+
+// leaveAbandonedRTC leaves a call whose frontend has disappeared, unless the call was left or the
+// SFU took over noticing that while waiting for the lock, which cancels the context.
+func (h *HiClient) leaveAbandonedRTC(ctx context.Context, call *rtcCall) {
+	h.rtc.lock.Lock()
+	defer h.rtc.lock.Unlock()
+	if ctx.Err() != nil || h.rtc.call != call || !h.frontends.callOwnerGone() {
+		return
+	}
+	zerolog.Ctx(ctx).Warn().Msg("Leaving call as the frontend that was in it is gone")
+	h.leaveRTC(context.WithoutCancel(ctx))
+}
+
+// ResumeRTC makes the calling frontend the one that's in the current call and returns the media keys,
+// or fails if the call has ended.
+func (h *HiClient) ResumeRTC(ctx context.Context, memberID string) (*jsoncmd.RTCResumeResponse, error) {
+	h.rtc.lock.Lock()
+	defer h.rtc.lock.Unlock()
+	call := h.rtc.call
+	if call == nil || call.memberID != memberID {
+		return nil, fmt.Errorf("the call has ended")
+	} else if err := h.frontends.claimCall(getFrontendID(ctx)); err != nil {
+		return nil, err
+	}
+	resp := &jsoncmd.RTCResumeResponse{Keys: []jsoncmd.RTCKey{}}
+	for _, keys := range call.keys {
+		resp.Keys = append(resp.Keys, keys...)
+	}
+	return resp, nil
 }
 
 // rtcTokenServer returns the server to get tokens for an SFU from, which is left out for the
@@ -702,6 +763,9 @@ func (h *HiClient) rtcTokenServer(transport *event.RTCTransport) string {
 // SubscribeRTC gets a token for the SFU that other members of the call in a room publish on, to
 // subscribe to their media, as MSC4195 has members publish on their own homeservers' SFUs.
 func (h *HiClient) SubscribeRTC(ctx context.Context, roomID id.RoomID, transport *event.RTCTransport) (*mautrix.RespRTCLivekitGetToken, error) {
+	if transport == nil || transport.URL == "" {
+		return nil, fmt.Errorf("missing transport")
+	}
 	h.rtc.lock.Lock()
 	call := h.rtc.call
 	h.rtc.lock.Unlock()
@@ -726,8 +790,13 @@ func (h *HiClient) SetRTCVideo(ctx context.Context, memberID string, video bool)
 	if call == nil || call.memberID != memberID || call.membership.Application.Intent == rtcIntent(video) {
 		return nil
 	}
+	prevIntent := call.membership.Application.Intent
 	call.membership.Application.Intent = rtcIntent(video)
-	return h.sendRTCMembership(ctx, call)
+	err := h.sendRTCMembership(ctx, call)
+	if err != nil {
+		call.membership.Application.Intent = prevIntent
+	}
+	return err
 }
 
 func (h *HiClient) leaveRTC(ctx context.Context) {
@@ -737,10 +806,13 @@ func (h *HiClient) leaveRTC(ctx context.Context) {
 	}
 	h.rtc.call = nil
 	h.rtc.callRoom.Store(nil)
-	h.rtc.devices = nil
+	h.frontends.releaseCall()
 	call.stop()
 	if call.useKey != nil {
 		call.useKey.Stop()
+	}
+	if call.retryKeySend != nil {
+		call.retryKeySend.Stop()
 	}
 	log := zerolog.Ctx(ctx)
 	h.rtc.stateLock.Lock()
@@ -813,16 +885,21 @@ func repeat(ctx context.Context, every time.Duration, fn func(context.Context)) 
 	}
 }
 
-// repeatInRTC repeats fn with the lock held, until the call is left.
-func (h *HiClient) repeatInRTC(ctx context.Context, call *rtcCall, every time.Duration, fn func(context.Context)) {
-	repeat(ctx, every, func(ctx context.Context) {
+// repeatInRTC repeats fn with the lock held, until the call is left. fn returns how long to wait before the next time.
+func (h *HiClient) repeatInRTC(ctx context.Context, call *rtcCall, wait time.Duration, fn func(context.Context) time.Duration) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
 		h.rtc.lock.Lock()
-		defer h.rtc.lock.Unlock()
 		// It may have been left while waiting for the lock
 		if h.rtc.call == call {
-			fn(ctx)
+			wait = fn(ctx)
 		}
-	})
+		h.rtc.lock.Unlock()
+	}
 }
 
 func rtcOthers(call *rtcCall, members []*jsoncmd.RTCMember) []*jsoncmd.RTCMember {
@@ -831,7 +908,8 @@ func rtcOthers(call *rtcCall, members []*jsoncmd.RTCMember) []*jsoncmd.RTCMember
 	})
 }
 
-// rtcMembersChanged rotates the media key when members leave or join. It reads the latest
+// rtcMembersChanged rotates the media key when members leave or join, and leaves the call if the user's own
+// membership ended, e.g. because the SFU noticed that the frontend is gone or the slot was closed. It reads the latest
 // state instead of taking members as a parameter, because calls to it may run out of order.
 func (h *HiClient) rtcMembersChanged(ctx context.Context, roomID id.RoomID) {
 	h.rtc.lock.Lock()
@@ -846,8 +924,14 @@ func (h *HiClient) rtcMembersChanged(ctx context.Context, roomID id.RoomID) {
 	if state == nil {
 		return
 	}
-	members := state.Members
-	others := rtcOthers(call, members)
+	if slices.ContainsFunc(state.Members, func(member *jsoncmd.RTCMember) bool { return member.Identity == call.identity }) {
+		call.seenOwnMembership = true
+	} else if call.seenOwnMembership {
+		zerolog.Ctx(ctx).Info().Bool("slot_open", state.SlotOpen).Msg("Leaving call as the user's membership has ended")
+		h.leaveRTC(ctx)
+		return
+	}
+	others := rtcOthers(call, state.Members)
 	hasIdentity := func(list []*jsoncmd.RTCMember) func(*jsoncmd.RTCMember) bool {
 		return func(member *jsoncmd.RTCMember) bool {
 			return slices.ContainsFunc(list, func(other *jsoncmd.RTCMember) bool { return other.Identity == member.Identity })
@@ -871,53 +955,62 @@ func (h *HiClient) rtcMembersChanged(ctx context.Context, roomID id.RoomID) {
 	if !anyLeft && len(joined) == 0 {
 		return
 	} else if !anyLeft && time.Since(call.keyCreated) < rtcRotationGracePeriod {
-		h.sendRTCKey(ctx, call, joined)
+		h.sendRTCKey(ctx, call)
 	} else {
-		h.rotateRTCKey(ctx, call, others, true)
+		h.rotateRTCKey(ctx, call, true)
 	}
 }
 
-func (h *HiClient) rotateRTCKey(ctx context.Context, call *rtcCall, recipients []*jsoncmd.RTCMember, delayUse bool) {
+// emitRTCKey sends a media key to the frontend and stores it in case the frontend misses it.
+func (h *HiClient) emitRTCKey(call *rtcCall, key jsoncmd.RTCKey) {
+	keys := slices.DeleteFunc(call.keys[key.Identity], func(other jsoncmd.RTCKey) bool { return other.Index == key.Index })
+	if key.Use {
+		for i := range keys {
+			keys[i].Use = false
+		}
+	}
+	keys = append(keys, key)
+	if call.keys == nil {
+		call.keys = make(map[string][]jsoncmd.RTCKey)
+	}
+	call.keys[key.Identity] = keys[max(0, len(keys)-rtcMaxStoredKeys):]
+	h.EventHandler(&key)
+}
+
+func (h *HiClient) rotateRTCKey(ctx context.Context, call *rtcCall, delayUse bool) {
 	call.key = random.Bytes(32)
 	call.keyIndex = (call.keyIndex + 1) % 256
 	call.keyCreated = time.Now()
-	ownKey := &jsoncmd.RTCKey{RoomID: call.roomID, Identity: call.identity, Index: call.keyIndex, Key: call.key, Use: !delayUse}
-	h.EventHandler(ownKey)
-	h.sendRTCKey(ctx, call, recipients)
+	call.keySentTo = make(map[string]bool)
+	ownKey := jsoncmd.RTCKey{RoomID: call.roomID, Identity: call.identity, Index: call.keyIndex, Key: call.key, Use: !delayUse}
+	h.emitRTCKey(call, ownKey)
+	h.sendRTCKey(ctx, call)
 
 	if call.useKey != nil {
 		call.useKey.Stop()
 	}
 	if delayUse {
-		index := call.keyIndex
 		call.useKey = time.AfterFunc(rtcUseKeyDelay, func() {
 			h.rtc.lock.Lock()
 			defer h.rtc.lock.Unlock()
-			if h.rtc.call == call && call.keyIndex == index {
-				h.EventHandler(&jsoncmd.RTCKey{RoomID: call.roomID, Identity: call.identity, Index: index, Key: call.key, Use: true})
+			if h.rtc.call == call && call.keyIndex == ownKey.Index {
+				ownKey.Use = true
+				h.emitRTCKey(call, ownKey)
 			}
 		})
 	}
 }
 
-// rtcMemberDevice finds the device that sent a member event, which is the only device keys are exchanged with.
-func (h *HiClient) rtcMemberDevice(ctx context.Context, roomID id.RoomID, member *jsoncmd.RTCMember) *id.Device {
-	if device, ok := h.rtc.devices[member.EventID]; ok {
-		return device
+// rtcMemberSenderKey returns the identity key of the device that sent a member event,
+// which is the only device keys are exchanged with.
+func (h *HiClient) rtcMemberSenderKey(ctx context.Context, roomID id.RoomID, member *jsoncmd.RTCMember) (id.SenderKey, error) {
+	session, err := h.CryptoStore.GetGroupSession(ctx, roomID, member.SessionID)
+	if err != nil {
+		return "", fmt.Errorf("failed to get megolm session of member event: %w", err)
+	} else if session == nil {
+		return "", fmt.Errorf("megolm session of member event not found")
 	}
-	var device *id.Device
-	if member.SessionID == "" {
-		return nil
-	} else if session, err := h.CryptoStore.GetGroupSession(ctx, roomID, member.SessionID); err != nil || session == nil {
-		return nil
-	} else if device, err = h.Crypto.GetOrFetchDeviceByKey(ctx, member.UserID, session.SenderKey); err != nil {
-		return nil
-	}
-	if h.rtc.devices == nil {
-		h.rtc.devices = make(map[id.EventID]*id.Device)
-	}
-	h.rtc.devices[member.EventID] = device
-	return device
+	return session.SenderKey, nil
 }
 
 func (h *HiClient) calculateRTCMemberLocalContent(ctx context.Context, dbEvt *database.Event, evt *event.Event) *database.LocalContent {
@@ -976,83 +1069,219 @@ func rtcJoinKind(evt *database.Event, content *event.RTCMemberEventContent, prev
 	return false, true
 }
 
-func (h *HiClient) rtcDeviceVerified(ctx context.Context, device *id.Device) bool {
-	if device == nil {
-		return false
-	}
-	trust, err := h.Crypto.ResolveTrustContext(ctx, device)
-	return err == nil && trust >= id.TrustStateCrossSignedTOFU
+func isRTCDeviceTrusted(trust id.TrustState) bool {
+	return trust >= id.TrustStateCrossSignedTOFU
 }
 
-func (h *HiClient) sendRTCKey(ctx context.Context, call *rtcCall, recipients []*jsoncmd.RTCMember) {
+// syncDeviceLists makes sure that the stored device lists of the given users are up to date,
+// and returns the users whose devices couldn't be fetched.
+func (h *HiClient) syncDeviceLists(ctx context.Context, userIDs []id.UserID) ([]id.UserID, error) {
+	tracked, err := h.CryptoStore.FilterTrackedUsers(ctx, userIDs)
+	if err != nil {
+		return userIDs, fmt.Errorf("failed to check which users are tracked: %w", err)
+	}
+	outdated, err := h.CryptoStore.GetOutdatedTrackedUsers(ctx)
+	if err != nil {
+		return userIDs, fmt.Errorf("failed to get outdated users: %w", err)
+	}
+	toFetch := slices.DeleteFunc(slices.Clone(userIDs), func(userID id.UserID) bool {
+		return slices.Contains(tracked, userID) && !slices.Contains(outdated, userID)
+	})
+	if len(toFetch) == 0 {
+		return nil, nil
+	}
+	fetched, err := h.Crypto.FetchKeys(ctx, toFetch, true)
+	if err != nil {
+		return toFetch, err
+	}
+	return slices.DeleteFunc(toFetch, func(userID id.UserID) bool {
+		_, ok := fetched[userID]
+		return ok
+	}), nil
+}
+
+// sendRTCKey sends the current media key to the members who don't have it yet, and retries later if it fails.
+func (h *HiClient) sendRTCKey(ctx context.Context, call *rtcCall) {
+	if call.retryKeySend != nil {
+		call.retryKeySend.Stop()
+	}
+	err := h.trySendRTCKey(ctx, call)
+	if err == nil {
+		call.keySendFailures = 0
+		return
+	}
+	delay := min(rtcKeyRetryMinDelay<<min(call.keySendFailures, 10), rtcKeyRetryMaxDelay)
+	call.keySendFailures++
+	zerolog.Ctx(ctx).Err(err).Stringer("retry_in", delay).Msg("Failed to send call key to all members")
+	ctx = context.WithoutCancel(ctx)
+	call.retryKeySend = time.AfterFunc(delay, func() {
+		h.rtc.lock.Lock()
+		defer h.rtc.lock.Unlock()
+		if h.rtc.call == call {
+			h.sendRTCKey(ctx, call)
+		}
+	})
+}
+
+func (h *HiClient) trySendRTCKey(ctx context.Context, call *rtcCall) error {
+	recipients := slices.DeleteFunc(slices.Clone(call.others), func(member *jsoncmd.RTCMember) bool {
+		return call.keySentTo[member.Identity]
+	})
+	if len(recipients) == 0 {
+		return nil
+	}
+	userIDs := make([]id.UserID, 0, len(recipients))
+	for _, member := range recipients {
+		if !slices.Contains(userIDs, member.UserID) {
+			userIDs = append(userIDs, member.UserID)
+		}
+	}
+	// Olm messages can be sent to devices that no longer exist, so the ones in the store can only be used
+	// if the list is known to be up to date
+	unsynced, syncErr := h.syncDeviceLists(ctx, userIDs)
+	var errs []error
+	if len(unsynced) > 0 {
+		errs = append(errs, fmt.Errorf("failed to sync device lists of %v: %w", unsynced, cmp.Or(syncErr, errNoDeviceList)))
+	}
+
 	content := &event.Content{Parsed: &event.RTCEncryptionKeyEventContent{
 		RoomID:   call.roomID,
 		MemberID: call.memberID,
 		MediaKey: event.RTCMediaKey{Index: call.keyIndex, Key: base64.RawStdEncoding.EncodeToString(call.key)},
 	}}
 	messages := make(map[id.UserID]map[id.DeviceID]*event.Content)
+	recipientDevices := make(map[string]*id.Device)
 	for _, member := range recipients {
-		device := h.rtcMemberDevice(ctx, call.roomID, member)
-		if !h.rtcDeviceVerified(ctx, device) {
+		if slices.Contains(unsynced, member.UserID) {
+			continue
+		}
+		device, err := h.getRTCRecipientDevice(ctx, call.roomID, member)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("failed to get device of %s: %w", member.UserID, err))
+			continue
+		} else if device == nil {
 			zerolog.Ctx(ctx).Debug().
 				Stringer("user_id", member.UserID).
 				Str("member_id", member.MemberID).
-				Msg("Not sending call key to member without a verified device")
+				Msg("Not sending call key to member whose device was deleted or isn't cross-signed")
 			continue
 		}
 		if messages[member.UserID] == nil {
 			messages[member.UserID] = make(map[id.DeviceID]*event.Content)
 		}
 		messages[member.UserID][device.DeviceID] = content
+		recipientDevices[member.Identity] = device
 	}
 	if len(messages) == 0 {
-		return
+		return errors.Join(errs...)
 	}
-	_, err := h.SendToDevice(ctx, event.ToDeviceRTCEncryptionKey, &mautrix.ReqSendToDevice{Messages: messages}, true)
+	encrypted, err := h.Crypto.EncryptToDevices(ctx, event.ToDeviceRTCEncryptionKey, &mautrix.ReqSendToDevice{Messages: messages})
 	if err != nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to send call key")
+		return errors.Join(append(errs, fmt.Errorf("failed to encrypt: %w", err))...)
 	}
+	_, err = h.Client.SendToDevice(ctx, event.ToDeviceEncrypted, encrypted)
+	if err != nil {
+		return errors.Join(append(errs, fmt.Errorf("failed to send: %w", err))...)
+	}
+	for identity, device := range recipientDevices {
+		// Devices that an olm session couldn't be created with are left out
+		if encrypted.Messages[device.UserID][device.DeviceID] == nil {
+			errs = append(errs, fmt.Errorf("no olm session with %s/%s", device.UserID, device.DeviceID))
+		} else {
+			call.keySentTo[identity] = true
+		}
+	}
+	return errors.Join(errs...)
 }
 
-func (h *HiClient) handleRTCKey(ctx context.Context, evt *event.Event, device *id.Device, senderKey id.SenderKey) {
-	log := zerolog.Ctx(ctx).With().Stringer("sender", evt.Sender).Logger()
+// getRTCRecipientDevice returns the device to send media keys to for a member, or nil if
+// it no longer exists or isn't trusted. The user's device list must be up to date.
+func (h *HiClient) getRTCRecipientDevice(ctx context.Context, roomID id.RoomID, member *jsoncmd.RTCMember) (*id.Device, error) {
+	senderKey, err := h.rtcMemberSenderKey(ctx, roomID, member)
+	if err != nil {
+		return nil, err
+	}
+	// Unlike finding the device by key, this doesn't include deleted ones
+	devices, err := h.CryptoStore.GetDevices(ctx, member.UserID)
+	if err != nil {
+		return nil, err
+	}
+	for _, device := range devices {
+		if device.IdentityKey != senderKey {
+			continue
+		}
+		trust, err := h.Crypto.ResolveTrustContext(ctx, device)
+		if err != nil {
+			return nil, err
+		} else if !isRTCDeviceTrusted(trust) {
+			return nil, nil
+		}
+		return device, nil
+	}
+	return nil, nil
+}
+
+func (h *HiClient) handleRTCKey(ctx context.Context, evt *crypto.DecryptedOlmEvent, content *event.RTCEncryptionKeyEventContent) {
+	log := zerolog.Ctx(ctx).With().Stringer("sender", evt.Sender).Stringer("room_id", content.RoomID).Logger()
 	ctx = log.WithContext(ctx)
-	content, ok := evt.Content.Parsed.(*event.RTCEncryptionKeyEventContent)
-	if !ok {
+	if callRoom := h.rtc.callRoom.Load(); callRoom == nil || *callRoom != content.RoomID {
+		log.Debug().Msg("Ignoring call key for a call that wasn't joined with rtc_join")
 		return
 	}
-	// Olm decryption doesn't fetch unknown devices, which a new member's often is
-	if device == nil {
-		var err error
-		device, err = h.Crypto.GetOrFetchDeviceByKey(ctx, evt.Sender, senderKey)
-		if err != nil || device == nil {
-			log.Warn().Err(err).Msg("Dropping call key from unknown device")
-			return
-		}
+	trusted, err := h.isRTCKeyTrusted(ctx, evt)
+	if err != nil {
+		log.Err(err).Msg("Failed to check if call key is from a trusted device")
+		return
+	} else if !trusted {
+		log.Warn().Msg("Dropping call key from device that's unknown or isn't cross-signed")
+		return
 	}
 	h.rtc.lock.Lock()
 	defer h.rtc.lock.Unlock()
 	call := h.rtc.call
 	if call == nil || !call.encrypted || content.RoomID != call.roomID {
-		log.Debug().Stringer("room_id", content.RoomID).Msg("Dropping call key for another call")
-		return
-	} else if !h.rtcDeviceVerified(ctx, device) {
-		log.Warn().Stringer("device_id", device.DeviceID).Msg("Dropping call key from device that isn't cross-signed")
+		log.Debug().Msg("Dropping call key for another call")
 		return
 	}
-	h.useRTCKey(ctx, call, &rtcKey{sender: evt.Sender, device: device.DeviceID, memberID: content.MemberID, content: content})
+	h.useRTCKey(ctx, call, &rtcKey{sender: evt.Sender, senderKey: evt.SenderKey, content: content})
+}
+
+// isRTCKeyTrusted checks the device that sent a media key. Device keys bundled in the
+// event are enough if the user's cross-signing keys are known.
+func (h *HiClient) isRTCKeyTrusted(ctx context.Context, evt *crypto.DecryptedOlmEvent) (bool, error) {
+	device := evt.SenderDevice
+	if device != nil {
+		trust, err := h.Crypto.ResolveTrustContextWithKeys(ctx, device, evt.SenderDeviceKeys)
+		if err != nil || isRTCDeviceTrusted(trust) {
+			return err == nil, err
+		}
+	}
+	unsynced, err := h.syncDeviceLists(ctx, []id.UserID{evt.Sender})
+	if err != nil {
+		return false, err
+	} else if len(unsynced) > 0 {
+		return false, errNoDeviceList
+	}
+	if device == nil {
+		device, err = h.CryptoStore.FindDeviceByKey(ctx, evt.Sender, evt.SenderKey)
+		if err != nil || device == nil || device.Deleted || device.SigningKey != evt.Keys.Ed25519 {
+			return false, err
+		}
+	}
+	trust, err := h.Crypto.ResolveTrustContextWithKeys(ctx, device, evt.SenderDeviceKeys)
+	return err == nil && isRTCDeviceTrusted(trust), err
 }
 
 func (h *HiClient) useRTCKey(ctx context.Context, call *rtcCall, key *rtcKey) {
 	index := key.content.MediaKey.Index
 	data, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(key.content.MediaKey.Key, "="))
-	log := zerolog.Ctx(ctx).With().Stringer("sender", key.sender).Str("member_id", key.memberID).Int("index", index).Logger()
+	log := zerolog.Ctx(ctx).With().Stringer("sender", key.sender).Str("member_id", key.content.MemberID).Int("index", index).Logger()
 	if err != nil || len(data) == 0 || index < 0 || index > 255 {
 		log.Warn().Err(err).Msg("Dropping malformed call key")
 		return
 	}
 	i := slices.IndexFunc(call.others, func(member *jsoncmd.RTCMember) bool {
-		return member.UserID == key.sender && member.MemberID == key.memberID
+		return member.UserID == key.sender && member.MemberID == key.content.MemberID
 	})
 	if i < 0 {
 		log.Debug().Msg("Holding call key until the sender's member event arrives")
@@ -1062,13 +1291,17 @@ func (h *HiClient) useRTCKey(ctx context.Context, call *rtcCall, key *rtcKey) {
 		return
 	}
 	member := call.others[i]
-	if device := h.rtcMemberDevice(ctx, call.roomID, member); device == nil || device.DeviceID != key.device {
+	memberKey, err := h.rtcMemberSenderKey(ctx, call.roomID, member)
+	if err != nil {
+		log.Err(err).Msg("Dropping call key as the device of the member event couldn't be checked")
+		return
+	} else if memberKey != key.senderKey {
 		log.Warn().
-			Stringer("key_device_id", key.device).
-			Any("member_device", device).
+			Stringer("key_sender_key", key.senderKey).
+			Stringer("member_sender_key", memberKey).
 			Msg("Dropping call key from a different device than the member event")
 		return
 	}
 	log.Debug().Str("identity", member.Identity).Msg("Using call key")
-	h.EventHandler(&jsoncmd.RTCKey{RoomID: call.roomID, Identity: member.Identity, Index: index, Key: data})
+	h.emitRTCKey(call, jsoncmd.RTCKey{RoomID: call.roomID, Identity: member.Identity, Index: index, Key: data})
 }

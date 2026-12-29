@@ -105,7 +105,8 @@ type HiClient struct {
 
 	pendingOAuthAutoDeviceCode atomic.Pointer[jsoncmd.OAuthPollDeviceCodeParams]
 
-	rtc rtcState
+	rtc       rtcState
+	frontends frontendTracker
 
 	lastOwnProfileFetch time.Time
 	ownProfileFetchLock sync.Mutex

@@ -209,7 +209,7 @@ type RoomRTC struct {
 	// different members are coalesced.
 	Invite *RTCInvite `json:"invite,omitempty"`
 	// Whether everyone the user's active invite named declined it (MSC4310), which ends 1:1 calls.
-	Declined bool `json:"declined,omitempty"`
+	Declined bool `json:"declined,omitzero"`
 }
 
 type RTCMember struct {
@@ -240,5 +240,5 @@ type RTCKey struct {
 	Index    int       `json:"index"`
 	Key      []byte    `json:"key"`
 	// For the user's own keys, whether to start encrypting with it.
-	Use bool `json:"use,omitempty"`
+	Use bool `json:"use,omitzero"`
 }

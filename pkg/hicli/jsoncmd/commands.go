@@ -120,6 +120,7 @@ const (
 	ReqRTCLivekitGetToken             Name = "rtc_livekit_get_token"
 	ReqRTCLivekitDelegateDelayedLeave Name = "rtc_livekit_delegate_delayed_leave"
 	ReqRTCJoin                        Name = "rtc_join"
+	ReqRTCResume                      Name = "rtc_resume"
 	ReqRTCLeave                       Name = "rtc_leave"
 	ReqRTCSetVideo                    Name = "rtc_set_video"
 	ReqRTCSubscribe                   Name = "rtc_subscribe"
@@ -358,7 +359,14 @@ var (
 	RTCLivekitGetToken             = &CommandSpec[*mautrix.ReqRTCLivekitGetToken, *mautrix.RespRTCLivekitGetToken]{Name: ReqRTCLivekitGetToken}
 	RTCLivekitDelegateDelayedLeave = &CommandSpec[*mautrix.ReqRTCLivekitDelegateDelayedLeave, *mautrix.RespRTCLivekitDelegateDelayedLeave]{Name: ReqRTCLivekitDelegateDelayedLeave}
 	// RTCJoin joins the call in a room, starting one if there isn't one, and leaving any other call.
+	//
+	// When using the HTTP /exec endpoint, the `run_id` and `listener_id` of the event stream must be included
+	// for automatic disconnection tracking. The frontend must also ping every 15 seconds while in the call.
 	RTCJoin = &CommandSpec[*RTCJoinParams, *RTCJoinResponse]{Name: ReqRTCJoin}
+	// RTCResume moves the call with the given member ID to the current connection and returns the media keys.
+	// This should be used if resuming the event stream failed.
+	// It the request fails, assume the user is not in the call anymore.
+	RTCResume = &CommandSpec[*RTCResumeParams, *RTCResumeResponse]{Name: ReqRTCResume}
 	// RTCLeave leaves the call the user is in, if it's the one with the given member ID.
 	RTCLeave = &CommandSpecWithoutResponse[*RTCLeaveParams]{Name: ReqRTCLeave}
 	// RTCSetVideo updates whether the user is sending video in the call they're in, if it's the one
@@ -514,6 +522,7 @@ var AllNames = []Name{
 	ReqListenToDevice,
 	ReqGetTurnServers,
 	ReqRTCJoin,
+	ReqRTCResume,
 	ReqRTCLeave,
 	ReqRTCSetVideo,
 	ReqRTCSubscribe,

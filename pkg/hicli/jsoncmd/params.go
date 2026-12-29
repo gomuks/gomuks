@@ -505,6 +505,11 @@ type RTCJoinParams struct {
 	Video  bool      `json:"video"`
 }
 
+type RTCResumeParams struct {
+	// The member ID returned by rtc_join.
+	MemberID string `json:"member_id"`
+}
+
 type RTCLeaveParams struct {
 	// The member ID returned by rtc_join. Leaving is ignored if another call was joined since.
 	MemberID string `json:"member_id"`
