@@ -548,6 +548,9 @@ type LocalContent struct {
 	RTCRenewal bool `json:"rtc_renewal,omitzero"`
 	// Whether this MatrixRTC member event joins a call nobody else was in.
 	RTCStart bool `json:"rtc_start,omitzero"`
+	// When the membership that this MatrixRTC member event renews was joined, as far as is known.
+	// Only set for renewals.
+	RTCJoinedAt jsontime.UnixMilli `json:"rtc_joined_at,omitzero"`
 }
 
 func (c *LocalContent) GetPushRuleID() string {

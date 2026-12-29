@@ -145,6 +145,7 @@ type EventsDecrypted struct {
 	PreviewEventRowID database.EventRowID `json:"preview_event_rowid,omitzero"`
 	SortingTimestamp  jsontime.UnixMilli  `json:"sorting_timestamp,omitzero"`
 	Events            []*database.Event   `json:"events"`
+	RTC               *RoomRTC            `json:"rtc,omitzero"`
 }
 
 type Typing struct {

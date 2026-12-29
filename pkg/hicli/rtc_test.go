@@ -229,7 +229,8 @@ func TestParseRTCInvite(t *testing.T) {
 func TestRTCJoinKind(t *testing.T) {
 	kind := func(previous ...*database.Event) (renewal, start bool) {
 		join := rtcMemberEvent(rtcAlice, "a", event.RTCMembershipJoin, 0)
-		return rtcJoinKind(join, parseRTCContent[event.RTCMemberEventContent](join, event.EventRTCMember), previous)
+		renewed, start := rtcJoinKind(join, parseRTCContent[event.RTCMemberEventContent](join, event.EventRTCMember), previous)
+		return renewed != nil, start
 	}
 	expired := rtcMemberEvent(rtcAlice, "a", event.RTCMembershipJoin, 2*time.Hour)
 	expired.StickyDuration = jsontime.MS(time.Hour)
@@ -255,5 +256,43 @@ func TestRTCJoinKind(t *testing.T) {
 		if renewal, start := kind(tc.previous...); renewal != tc.renewal || start != tc.start {
 			t.Errorf("%s: renewal, start = %v, %v, want %v, %v", tc.name, renewal, start, tc.renewal, tc.start)
 		}
+	}
+}
+
+func TestRTCJoinedAt(t *testing.T) {
+	join := rtcMemberEvent(rtcAlice, "a", event.RTCMembershipJoin, 110*time.Minute)
+	renewal1 := rtcMemberEvent(rtcAlice, "a", event.RTCMembershipJoin, 60*time.Minute)
+	renewal2 := rtcMemberEvent(rtcAlice, "a", event.RTCMembershipJoin, 10*time.Minute)
+	bob := rtcMemberEvent(rtcBob, "b", event.RTCMembershipJoin, 30*time.Minute)
+
+	// As if the first join was decrypted last
+	renewal1.LocalContent = &database.LocalContent{PushRuleID: "rule", RTCStart: true}
+	renewal2.LocalContent = &database.LocalContent{RTCRenewal: true, RTCJoinedAt: renewal1.Timestamp}
+	events := []*database.Event{join, renewal1, bob, renewal2}
+	changed := recalculateRTCMembers(events, join.Timestamp.Time, join.Timestamp.Time)
+	if want := []*database.Event{join, renewal1, renewal2}; !slices.Equal(changed, want) {
+		t.Errorf("changed %d events, want the join and both renewals", len(changed))
+	}
+	if !join.LocalContent.RTCStart {
+		t.Error("first join doesn't start the call")
+	}
+	if local := renewal1.LocalContent; local.PushRuleID != "rule" || local.RTCStart || !local.RTCRenewal {
+		t.Errorf("local content of renewal = %+v, want a renewal with the same push rule", local)
+	}
+	if again := recalculateRTCMembers(events, join.Timestamp.Time, join.Timestamp.Time); len(again) != 0 {
+		t.Errorf("recalculating again changed %d events, want none", len(again))
+	}
+
+	// The first join has expired, but still decides the join time and order
+	state := rtcRoomState(rtcSelf, rtcNow, rtcOpen, false, []*database.Event{bob, renewal2}, rtcJoined, rtcCanPing)
+	if len(state.Members) != 2 || state.Members[0].UserID != rtcAlice || !state.Members[0].JoinedAt.Equal(join.Timestamp.Time) {
+		t.Errorf("members = %v, want %s first, joined at %v", state.Members, rtcAlice, join.Timestamp)
+	}
+
+	// A leave that's decrypted late makes the next join a new one
+	leave := rtcMemberEvent(rtcAlice, "a", event.RTCMembershipLeave, 20*time.Minute)
+	recalculateRTCMembers([]*database.Event{join, renewal1, bob, leave, renewal2}, leave.Timestamp.Time, leave.Timestamp.Time)
+	if got := rtcJoinedAt(renewal2); renewal2.LocalContent != nil || !got.Equal(renewal2.Timestamp.Time) {
+		t.Errorf("rejoined at %v, want %v", got, renewal2.Timestamp)
 	}
 }

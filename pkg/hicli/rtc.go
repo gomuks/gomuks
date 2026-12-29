@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/util/jsontime"
+	"go.mau.fi/util/ptr"
 	"go.mau.fi/util/random"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/crypto"
@@ -243,7 +245,7 @@ func rtcRoomState(
 			EventID:   evt.ID,
 			SessionID: evt.MegolmSessionID,
 			Identity:  event.LivekitParticipantIdentity(evt.Sender, content.Member.ID),
-			JoinedAt:  evt.Timestamp,
+			JoinedAt:  rtcJoinedAt(evt),
 			ExpiresAt: jsontime.UM(expiresAt),
 		}
 		if content.Transports != nil {
@@ -433,10 +435,13 @@ func (h *HiClient) updateRoomRTC(ctx context.Context, roomID id.RoomID, force bo
 
 // rtcEventsDecrypted updates a room's call state once events in it that couldn't be decrypted when
 // they arrived are, as calls only count members whose member events could be decrypted.
-func (h *HiClient) rtcEventsDecrypted(ctx context.Context, roomID id.RoomID, decrypted []*database.Event) {
-	if slices.ContainsFunc(decrypted, affectsRTC) {
-		h.emitRoomRTC(ctx, roomID)
+func (h *HiClient) rtcEventsDecrypted(ctx context.Context, roomID id.RoomID, decrypted []*database.Event) (*jsoncmd.RoomRTC, []*database.Event) {
+	if !slices.ContainsFunc(decrypted, affectsRTC) {
+		return nil, nil
 	}
+	extraUpdates := h.rtcMembersDecrypted(ctx, roomID, decrypted)
+	newState := h.updateRoomRTC(ctx, roomID, false)
+	return newState, extraUpdates
 }
 
 func (h *HiClient) emitRoomRTC(ctx context.Context, roomID id.RoomID) {
@@ -1025,26 +1030,41 @@ func (h *HiClient) calculateRTCMemberLocalContent(ctx context.Context, dbEvt *da
 		zerolog.Ctx(ctx).Err(err).Stringer("event_id", dbEvt.ID).Msg("Failed to get earlier call memberships")
 		return dbEvt.LocalContent
 	}
-	renewal, start := rtcJoinKind(dbEvt, content, previous)
-	if !renewal && !start {
-		return dbEvt.LocalContent
-	}
-	return &database.LocalContent{
-		PushRuleID: dbEvt.LocalContent.GetPushRuleID(),
-		RTCRenewal: renewal,
-		RTCStart:   start,
-	}
+	return rtcMemberLocalContent(dbEvt, content, previous)
 }
 
-// rtcJoinKind returns whether a join renews the sender's membership, or starts the call, given the memberships
-// before it, oldest first.
-func rtcJoinKind(evt *database.Event, content *event.RTCMemberEventContent, previous []*database.Event) (renewal, start bool) {
+func rtcMemberLocalContent(evt *database.Event, content *event.RTCMemberEventContent, previous []*database.Event) *database.LocalContent {
+	renewed, start := rtcJoinKind(evt, content, previous)
+	pushRuleID := evt.LocalContent.GetPushRuleID()
+	if renewed == nil && !start && pushRuleID == "" {
+		return nil
+	}
+	local := &database.LocalContent{
+		PushRuleID: pushRuleID,
+		RTCRenewal: renewed != nil,
+		RTCStart:   start,
+	}
+	if renewed != nil {
+		local.RTCJoinedAt = rtcJoinedAt(renewed)
+	}
+	return local
+}
+
+func rtcJoinedAt(evt *database.Event) jsontime.UnixMilli {
+	if evt.LocalContent != nil && !evt.LocalContent.RTCJoinedAt.IsZero() {
+		return evt.LocalContent.RTCJoinedAt
+	}
+	return evt.Timestamp
+}
+
+// rtcJoinKind returns the event whose membership a join renews, if any, and whether the join starts the call,
+// given the memberships before it, oldest first.
+func rtcJoinKind(evt *database.Event, content *event.RTCMemberEventContent, previous []*database.Event) (renewed *database.Event, start bool) {
 	type memberKey struct {
 		sender id.UserID
 		id     string
 	}
-	own := memberKey{evt.Sender, content.Member.ID}
-	joined := make(map[memberKey]bool)
+	joined := make(map[memberKey]*database.Event)
 	for _, prev := range previous {
 		// Redacted memberships still end earlier ones
 		prevContent := parseRTCContent[event.RTCMemberEventContent](prev, event.EventRTCMember)
@@ -1053,18 +1073,94 @@ func rtcJoinKind(evt *database.Event, content *event.RTCMemberEventContent, prev
 		}
 		key := memberKey{prev.Sender, prevContent.Member.ID}
 		isJoin := prev.RedactedBy == "" && prevContent.Member.Membership == event.RTCMembershipJoin
-		joined[key] = isJoin && rtcExpiry(prev).After(evt.Timestamp.Time)
-	}
-	// Only while still joined, as rejoining with the same member ID, after leaving or expiring, is a new join
-	if joined[own] {
-		return true, false
-	}
-	for _, isJoined := range joined {
-		if isJoined {
-			return false, false
+		if isJoin && rtcExpiry(prev).After(evt.Timestamp.Time) {
+			joined[key] = prev
+		} else {
+			delete(joined, key)
 		}
 	}
-	return false, true
+	// Only while still joined, as rejoining with the same member ID, after leaving or expiring, is a new join
+	if renewed = joined[memberKey{evt.Sender, content.Member.ID}]; renewed != nil {
+		return renewed, false
+	}
+	return nil, len(joined) == 0
+}
+
+func recalculateRTCMembers(events []*database.Event, firstDecrypted, lastDecrypted time.Time) (changed []*database.Event) {
+	affectedUntil := lastDecrypted.Add(event.MaxStickyDuration)
+	for _, evt := range events {
+		if evt.Timestamp.Before(firstDecrypted) {
+			continue
+		} else if evt.Timestamp.After(affectedUntil) {
+			break
+		}
+		content := parseRTCContent[event.RTCMemberEventContent](evt, event.EventRTCMember)
+		if content == nil || content.Member.Membership != event.RTCMembershipJoin {
+			continue
+		}
+		var previous []*database.Event
+		for _, prev := range events {
+			if !prev.Timestamp.Before(evt.Timestamp.Time) {
+				break
+			} else if prev.Timestamp.After(evt.Timestamp.Add(-event.MaxStickyDuration)) {
+				previous = append(previous, prev)
+			}
+		}
+		local := rtcMemberLocalContent(evt, content, previous)
+		oldLocal, newLocal := ptr.Val(evt.LocalContent), ptr.Val(local)
+		if oldLocal.RTCRenewal == newLocal.RTCRenewal && oldLocal.RTCStart == newLocal.RTCStart &&
+			oldLocal.RTCJoinedAt.Equal(newLocal.RTCJoinedAt.Time) {
+			continue
+		}
+		evt.LocalContent = local
+		changed = append(changed, evt)
+		// Renewals inherit the join time, so changes can affect events beyond the decrypted ones
+		if until := evt.Timestamp.Add(event.MaxStickyDuration); until.After(affectedUntil) {
+			affectedUntil = until
+		}
+	}
+	return changed
+}
+
+// rtcMembersDecrypted corrects the local content of member events that was calculated without the
+// newly decrypted events, and returns the events that changed.
+func (h *HiClient) rtcMembersDecrypted(ctx context.Context, roomID id.RoomID, decrypted []*database.Event) []*database.Event {
+	var first, last time.Time
+	for _, evt := range decrypted {
+		if evt.GetType().Type != event.EventRTCMember.Type || evt.StickyDuration.Duration <= 0 {
+			continue
+		}
+		if first.IsZero() || evt.Timestamp.Before(first) {
+			first = evt.Timestamp.Time
+		}
+		if evt.Timestamp.After(last) {
+			last = evt.Timestamp.Time
+		}
+	}
+	if first.IsZero() {
+		return nil
+	}
+	var changed []*database.Event
+	err := h.DB.DoTxn(ctx, nil, func(ctx context.Context) error {
+		events, err := h.DB.Event.GetStickyBetween(
+			ctx, roomID, event.EventRTCMember, first.Add(-event.MaxStickyDuration), time.UnixMilli(math.MaxInt64),
+		)
+		if err != nil {
+			return fmt.Errorf("failed to get call memberships: %w", err)
+		}
+		changed = recalculateRTCMembers(events, first, last)
+		for _, evt := range changed {
+			if err = h.DB.Event.UpdateLocalContent(ctx, evt); err != nil {
+				return fmt.Errorf("failed to update local content of %s: %w", evt.ID, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		zerolog.Ctx(ctx).Err(err).Stringer("room_id", roomID).Msg("Failed to recalculate call memberships after decryption")
+		return nil
+	}
+	return changed
 }
 
 func isRTCDeviceTrusted(trust id.TrustState) bool {
