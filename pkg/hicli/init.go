@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/exmaps"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -137,11 +138,13 @@ func (h *HiClient) GetCatchupSync(ctx context.Context, since int64) (*jsoncmd.Sy
 		return nil, fmt.Errorf("failed to get space edges: %w", err)
 	}
 	payload.SpaceEdges = make(map[id.RoomID][]*database.SpaceEdge, 0)
+	missingRTCRooms := exmaps.NewSetWithItems(rtcRooms)
 	for _, room := range rooms {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		payload.Rooms[room.ID] = h.getInitialSyncRoom(ctx, room, rtcRooms)
+		missingRTCRooms.Remove(room.ID)
 		if room.GetType() == event.RoomTypeSpace {
 			edges, ok := spaceEdges[room.ID]
 			if !ok {
@@ -154,6 +157,15 @@ func (h *HiClient) GetCatchupSync(ctx context.Context, since int64) (*jsoncmd.Sy
 		payload.TopLevelSpaces, err = h.DB.SpaceEdge.GetTopLevelIDs(ctx, h.Account.UserID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get top-level spaces: %w", err)
+		}
+	}
+	for roomID := range missingRTCRooms {
+		rtc := h.updateRoomRTC(ctx, roomID, true)
+		if rtc != nil {
+			if _, ok := payload.Rooms[roomID]; !ok {
+				payload.Rooms[roomID] = &jsoncmd.SyncRoom{}
+			}
+			payload.Rooms[roomID].RTC = rtc
 		}
 	}
 	for roomID, adRoom := range roomADByRoom {
