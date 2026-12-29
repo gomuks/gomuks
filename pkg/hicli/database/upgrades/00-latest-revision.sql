@@ -345,9 +345,7 @@ CREATE TRIGGER event_insert_update_thread
 BEGIN
 	UPDATE event
 	SET thread_count = MAX(
-		COALESCE(thread_count, 0) + (
-			NEW.timestamp > COALESCE((SELECT latest.timestamp FROM event latest WHERE latest.rowid = event.thread_latest_rowid), 0)
-		),
+		COALESCE(thread_count, 0),
 		(SELECT COUNT(*) FROM thread_reply reply WHERE reply.room_id = event.room_id AND reply.relates_to = event.event_id)
 	), thread_latest_rowid = CASE
 		WHEN NEW.timestamp > COALESCE((SELECT latest.timestamp FROM event latest WHERE latest.rowid = event.thread_latest_rowid), 0)
@@ -368,9 +366,7 @@ CREATE TRIGGER event_send_complete_update_thread
 BEGIN
 	UPDATE event
 	SET thread_count = MAX(
-		COALESCE(thread_count, 0) + (
-			NEW.timestamp > COALESCE((SELECT latest.timestamp FROM event latest WHERE latest.rowid = event.thread_latest_rowid), 0)
-		),
+		COALESCE(thread_count, 0) + 1,
 		(SELECT COUNT(*) FROM thread_reply reply WHERE reply.room_id = event.room_id AND reply.relates_to = event.event_id)
 	), thread_latest_rowid = CASE
 		WHEN NEW.timestamp > COALESCE((SELECT latest.timestamp FROM event latest WHERE latest.rowid = event.thread_latest_rowid), 0)

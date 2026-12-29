@@ -21,6 +21,7 @@ import (
 	"github.com/tidwall/sjson"
 	"go.mau.fi/util/emojirunes"
 	"go.mau.fi/util/exgjson"
+	"go.mau.fi/util/exmaps"
 	"go.mau.fi/util/exzerolog"
 	"go.mau.fi/util/jsontime"
 	"go.mau.fi/util/ptr"
@@ -1107,9 +1108,24 @@ func (h *HiClient) processStateAndTimeline(
 		}
 		return nil
 	}
+	threadsWithAggregates := make(exmaps.Set[id.EventID])
+	for _, evt := range timeline.Events {
+		if evt.Unsigned.Relations.GetThread() != nil {
+			threadsWithAggregates.Add(evt.ID)
+		}
+	}
 	megolmSessionDiscarded := false
 	processNewEvent := func(evt *event.Event, isTimeline, isUnread bool) (database.EventRowID, error) {
 		evt.RoomID = room.ID
+		if isTimeline && evt.StateKey == nil {
+			relatesTo, relType := database.GetRelatesToFromBytes(evt.Content.VeryRaw)
+			if relType == event.RelThread && !threadsWithAggregates.Has(relatesTo) {
+				err := h.DB.Event.IncrementThreadCount(ctx, room.ID, relatesTo, evt.ID, evt.Unsigned.TransactionID)
+				if err != nil {
+					return -1, fmt.Errorf("failed to increment thread count: %w", err)
+				}
+			}
+		}
 		dbEvt, err := h.processEvent(ctx, evt, summary, decryptionQueue, false)
 		if err != nil {
 			return -1, err

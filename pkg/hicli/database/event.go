@@ -128,6 +128,12 @@ const (
 		WHERE rowid = $1
 		RETURNING thread_count, thread_latest_rowid
 	`
+	incrementThreadCountQuery = `
+		UPDATE event
+		SET thread_count = COALESCE(thread_count, 0) + 1
+		WHERE room_id = $1 AND event_id = $2
+		  AND NOT EXISTS (SELECT 1 FROM event reply WHERE reply.event_id = $3 OR reply.transaction_id = $4)
+	`
 	getThreadAggregatesQuery = `SELECT rowid, thread_count, thread_latest_rowid FROM event WHERE thread_count IS NOT NULL AND rowid IN (%s)`
 )
 
@@ -362,6 +368,10 @@ func (eq *EventQuery) UpdateThread(ctx context.Context, root *Event, count int, 
 	root.ThreadCount = int(threadCount.Int64)
 	root.ThreadLatestRowID = EventRowID(threadLatestRowID.Int64)
 	return nil
+}
+
+func (eq *EventQuery) IncrementThreadCount(ctx context.Context, roomID id.RoomID, rootID, replyID id.EventID, replyTxnID string) error {
+	return eq.Exec(ctx, incrementThreadCountQuery, roomID, rootID, replyID, dbutil.StrPtr(replyTxnID))
 }
 
 type threadAggregateTuple struct {
