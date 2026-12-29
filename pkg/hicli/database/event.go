@@ -123,12 +123,8 @@ const (
 	updateReactionCountsQuery = `UPDATE event SET reactions = $3, own_reactions = $4 WHERE room_id = $1 AND event_id = $2`
 	updateThreadQuery         = `
 		UPDATE event
-		SET thread_count = NULLIF(MAX(COALESCE(thread_count, 0), $2), 0),
-		    thread_latest_rowid = CASE
-		        WHEN $4 > COALESCE((SELECT latest.timestamp FROM event latest WHERE latest.rowid = event.thread_latest_rowid), 0)
-		            THEN $3
-		        ELSE thread_latest_rowid
-		    END
+		SET thread_count = NULLIF($2, 0),
+		    thread_latest_rowid = COALESCE($3, thread_latest_rowid)
 		WHERE rowid = $1
 		RETURNING thread_count, thread_latest_rowid
 	`
@@ -353,13 +349,12 @@ func (eq *EventQuery) UpdateLastEdit(ctx context.Context, target, edit *Event) e
 }
 
 func (eq *EventQuery) UpdateThread(ctx context.Context, root *Event, count int, latest *Event) error {
-	var latestRowID, latestTimestamp any
+	var latestRowID any
 	if latest != nil {
 		latestRowID = latest.RowID
-		latestTimestamp = latest.Timestamp.UnixMilli()
 	}
 	var threadCount, threadLatestRowID sql.NullInt64
-	err := eq.GetDB().QueryRow(ctx, updateThreadQuery, root.RowID, count, latestRowID, latestTimestamp).
+	err := eq.GetDB().QueryRow(ctx, updateThreadQuery, root.RowID, count, latestRowID).
 		Scan(&threadCount, &threadLatestRowID)
 	if err != nil {
 		return err
