@@ -879,6 +879,8 @@ func (h *HiClient) processEvent(
 					Stringer("event_id", evt.ID).
 					Msg("Failed to process latest event in thread")
 				dbLatest = nil
+			} else if dbLatest.RedactedBy != "" {
+				return
 			}
 		}
 		err := h.DB.Event.UpdateThread(ctx, dbEvt, thread.Count, dbLatest)
