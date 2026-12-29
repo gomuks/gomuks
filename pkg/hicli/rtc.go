@@ -402,7 +402,9 @@ func (h *HiClient) updateRoomRTC(ctx context.Context, roomID id.RoomID, force bo
 	if state == nil {
 		state = &jsoncmd.RoomRTC{Members: []*jsoncmd.RTCMember{}}
 	}
-	h.rtc.sent[roomID] = state
+	if !force {
+		h.rtc.sent[roomID] = state
+	}
 
 	if timer := h.rtc.expiryTimers[roomID]; timer != nil {
 		timer.Stop()
