@@ -38,6 +38,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/cgo"
+	"sync"
 	"unsafe"
 
 	"github.com/rs/zerolog"
@@ -110,6 +111,7 @@ type gomuksHandle struct {
 	*gomuks.Gomuks
 	ctx    context.Context
 	cancel context.CancelFunc
+	events sync.WaitGroup
 }
 
 func getStartedHandle(handle C.GomuksHandle, method string) *gomuksHandle {
@@ -195,7 +197,7 @@ func GomuksStart(handle C.GomuksHandle, callback C.EventCallback) C.int {
 	sendBufferedEvent(callback, jsoncmd.SpecClientState.Format(gmx.Client.State()))
 	sendBufferedEvent(callback, jsoncmd.SpecSyncStatus.Format(gmx.Client.SyncStatus.Load()))
 	if gmx.Client.ShouldSendInitPayload() {
-		go func() {
+		gmx.events.Go(func() {
 			var roomCount int
 			// TODO allow catchup sync?
 			for payload := range gmx.Client.GetInitialSync(gmx.ctx, 100, 0) {
@@ -207,10 +209,10 @@ func GomuksStart(handle C.GomuksHandle, callback C.EventCallback) C.int {
 			}
 			sendBufferedEvent(callback, jsoncmd.SpecInitComplete.Format(jsoncmd.InitComplete{}))
 			gmx.Log.Info().Int("room_count", roomCount).Msg("Sent initial rooms to client")
-			go gmx.runEventChan(eventChan, callback)
-		}()
+			gmx.runEventChan(eventChan, callback)
+		})
 	} else {
-		go gmx.runEventChan(eventChan, callback)
+		gmx.events.Go(func() { gmx.runEventChan(eventChan, callback) })
 	}
 	return 0
 }
@@ -238,6 +240,7 @@ func GomuksDestroy(handle C.GomuksHandle) {
 	}
 	log.Info().Msg("Shutting down gomuks FFI...")
 	gmx.cancel()
+	gmx.events.Wait()
 	gmx.DirectStop()
 	log.Info().Msg("Shutdown complete")
 }
