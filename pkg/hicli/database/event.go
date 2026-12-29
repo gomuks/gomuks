@@ -131,7 +131,7 @@ const (
 	incrementThreadCountQuery = `
 		UPDATE event
 		SET thread_count = COALESCE(thread_count, 0) + 1
-		WHERE room_id = $1 AND event_id = $2
+		WHERE room_id = $1 AND event_id = $2 AND relation_type IS NULL
 		  AND NOT EXISTS (SELECT 1 FROM event reply WHERE reply.event_id = $3 OR reply.transaction_id = $4)
 	`
 	getThreadAggregatesQuery = `SELECT rowid, thread_count, thread_latest_rowid FROM event WHERE thread_count IS NOT NULL AND rowid IN (%s)`

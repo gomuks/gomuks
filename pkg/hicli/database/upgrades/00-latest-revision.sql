@@ -353,7 +353,8 @@ BEGIN
 		ELSE thread_latest_rowid
 	END
 	WHERE event_id = NEW.relates_to
-	  AND room_id = NEW.room_id;
+	  AND room_id = NEW.room_id
+	  AND relation_type IS NULL;
 END;
 
 CREATE TRIGGER event_send_complete_update_thread
@@ -374,7 +375,8 @@ BEGIN
 		ELSE thread_latest_rowid
 	END
 	WHERE event_id = NEW.relates_to
-	  AND room_id = NEW.room_id;
+	  AND room_id = NEW.room_id
+	  AND relation_type IS NULL;
 END;
 
 CREATE TRIGGER event_redact_update_thread
@@ -399,7 +401,8 @@ BEGIN
 		ELSE thread_latest_rowid
 	END
 	WHERE event_id = NEW.relates_to
-	  AND room_id = NEW.room_id;
+	  AND room_id = NEW.room_id
+	  AND relation_type IS NULL;
 END;
 
 CREATE VIRTUAL TABLE event_search USING fts5 (

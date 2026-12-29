@@ -45,7 +45,8 @@ BEGIN
 		ELSE thread_latest_rowid
 	END
 	WHERE event_id = NEW.relates_to
-	  AND room_id = NEW.room_id;
+	  AND room_id = NEW.room_id
+	  AND relation_type IS NULL;
 END;
 
 CREATE TRIGGER event_send_complete_update_thread
@@ -66,7 +67,8 @@ BEGIN
 		ELSE thread_latest_rowid
 	END
 	WHERE event_id = NEW.relates_to
-	  AND room_id = NEW.room_id;
+	  AND room_id = NEW.room_id
+	  AND relation_type IS NULL;
 END;
 
 CREATE TRIGGER event_redact_update_thread
@@ -91,7 +93,8 @@ BEGIN
 		ELSE thread_latest_rowid
 	END
 	WHERE event_id = NEW.relates_to
-	  AND room_id = NEW.room_id;
+	  AND room_id = NEW.room_id
+	  AND relation_type IS NULL;
 END;
 
 UPDATE event
@@ -104,4 +107,5 @@ SET thread_count = (
 	ORDER BY reply.timestamp DESC
 	LIMIT 1
 )
-WHERE event_id IN (SELECT relates_to FROM thread_reply);
+WHERE event_id IN (SELECT relates_to FROM thread_reply)
+  AND relation_type IS NULL;
