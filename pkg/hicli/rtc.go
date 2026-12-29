@@ -1414,8 +1414,9 @@ func (h *HiClient) useRTCKey(ctx context.Context, call *rtcCall, key *rtcKey) {
 	})
 	if i < 0 {
 		log.Debug().Msg("Holding call key until the sender's member event arrives")
-		if len(call.pending) < 64 {
-			call.pending = append(call.pending, key)
+		call.pending = append(call.pending, key)
+		if len(call.pending) > 64 {
+			call.pending = call.pending[len(call.pending)-64:]
 		}
 		return
 	}
