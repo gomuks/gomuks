@@ -507,6 +507,7 @@ func (h *HiClient) processSyncLeftRoom(ctx context.Context, roomID id.RoomID, ro
 	}
 	syncCtx, ok := ctx.Value(syncContextKey).(*syncContext)
 	if ok {
+		syncCtx.changedRTC = append(syncCtx.changedRTC, roomID)
 		syncCtx.evt.LeftRooms = append(syncCtx.evt.LeftRooms, roomID)
 	}
 	return nil
