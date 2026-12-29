@@ -368,7 +368,7 @@ var (
 	RTCJoin = &CommandSpec[*RTCJoinParams, *RTCJoinResponse]{Name: ReqRTCJoin}
 	// RTCResume moves the call with the given member ID to the current connection and returns the media keys.
 	// This should be used if resuming the event stream failed.
-	// It the request fails, assume the user is not in the call anymore.
+	// If the request fails, assume the user is not in the call anymore.
 	RTCResume = &CommandSpec[*RTCResumeParams, *RTCResumeResponse]{Name: ReqRTCResume}
 	// RTCLeave leaves the call the user is in, if it's the one with the given member ID.
 	RTCLeave = &CommandSpecWithoutResponse[*RTCLeaveParams]{Name: ReqRTCLeave}
