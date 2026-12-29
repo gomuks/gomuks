@@ -69,6 +69,8 @@ type rtcState struct {
 	call *rtcCall
 	// The room of the call, which can be read without waiting for a join to finish
 	callRoom atomic.Pointer[id.RoomID]
+	// Own identities in calls that were left. Used to allow ringing soon after leaving.
+	leftIdentities map[string]bool
 
 	// Separate from lock so that sync doesn't wait for joins
 	stateLock    sync.Mutex
@@ -548,6 +550,7 @@ func (h *HiClient) JoinRTC(ctx context.Context, roomID id.RoomID, video bool) (*
 		}
 		state = &jsoncmd.RoomRTC{Encrypted: room.EncryptionEvent != nil}
 	}
+	others := h.rtc.others(state.Members)
 
 	if !state.SlotOpen {
 		openSlot := &event.RTCSlotEventContent{
@@ -572,7 +575,7 @@ func (h *HiClient) JoinRTC(ctx context.Context, roomID id.RoomID, video bool) (*
 			}
 		}
 	}
-	for _, member := range state.Members {
+	for _, member := range others {
 		if transport != nil {
 			break
 		} else if member.Transport != nil {
@@ -696,7 +699,7 @@ func (h *HiClient) JoinRTC(ctx context.Context, roomID id.RoomID, video bool) (*
 		}
 	}
 
-	if len(state.Members) == 0 {
+	if len(others) == 0 {
 		mentions := &event.Mentions{Room: true}
 		if dmUserID, _ := h.GetDMUserID(ctx, roomID); dmUserID != "" {
 			mentions = &event.Mentions{UserIDs: []id.UserID{dmUserID}}
@@ -714,7 +717,7 @@ func (h *HiClient) JoinRTC(ctx context.Context, roomID id.RoomID, video bool) (*
 		}
 	}
 
-	call.others = rtcOthers(call, state.Members)
+	call.others = others
 	if call.encrypted {
 		h.rotateRTCKey(ctx, call, false)
 		go h.repeatInRTC(loopCtx, call, rtcRotateKeyEvery, func(ctx context.Context) time.Duration {
@@ -831,6 +834,10 @@ func (h *HiClient) leaveRTC(ctx context.Context) {
 		time.AfterFunc(rtcStopTimeout, cancel)
 	})()
 	h.rtc.call = nil
+	if h.rtc.leftIdentities == nil {
+		h.rtc.leftIdentities = make(map[string]bool)
+	}
+	h.rtc.leftIdentities[call.identity] = true
 	h.rtc.callRoom.Store(nil)
 	h.frontends.releaseCall()
 	call.stop()
@@ -929,9 +936,9 @@ func (h *HiClient) repeatInRTC(ctx context.Context, call *rtcCall, wait time.Dur
 	}
 }
 
-func rtcOthers(call *rtcCall, members []*jsoncmd.RTCMember) []*jsoncmd.RTCMember {
+func (rs *rtcState) others(members []*jsoncmd.RTCMember) []*jsoncmd.RTCMember {
 	return slices.DeleteFunc(slices.Clone(members), func(member *jsoncmd.RTCMember) bool {
-		return member.Identity == call.identity
+		return rs.leftIdentities[member.Identity] || (rs.call != nil && member.Identity == rs.call.identity)
 	})
 }
 
@@ -960,7 +967,7 @@ func (h *HiClient) rtcMembersChanged(ctx context.Context, roomID id.RoomID) {
 		h.leaveRTC(ctx)
 		return
 	}
-	others := rtcOthers(call, state.Members)
+	others := h.rtc.others(state.Members)
 	hasIdentity := func(list []*jsoncmd.RTCMember) func(*jsoncmd.RTCMember) bool {
 		return func(member *jsoncmd.RTCMember) bool {
 			return slices.ContainsFunc(list, func(other *jsoncmd.RTCMember) bool { return other.Identity == member.Identity })
