@@ -102,6 +102,8 @@ func (h *HiClient) handleJSONCommand(ctx context.Context, req *JSONCommand) (any
 		return jsoncmd.GetEventContext.RunCtx(ctx, req.Data, h.API.GetEventContext)
 	case jsoncmd.ReqPaginateManual:
 		return jsoncmd.PaginateManual.RunCtx(ctx, req.Data, h.API.PaginateManual)
+	case jsoncmd.ReqGetThreads:
+		return jsoncmd.GetThreads.RunCtx(ctx, req.Data, h.API.GetThreads)
 	case jsoncmd.ReqSearchLocal:
 		return jsoncmd.SearchLocal.RunCtx(ctx, req.Data, h.API.SearchLocal)
 	case jsoncmd.ReqSearchServer:
@@ -200,6 +202,18 @@ func (h *HiClient) handleJSONCommand(ctx context.Context, req *JSONCommand) (any
 		return jsoncmd.RTCLivekitGetToken.RunCtx(ctx, req.Data, h.API.RTCLivekitGetToken)
 	case jsoncmd.ReqRTCLivekitDelegateDelayedLeave:
 		return jsoncmd.RTCLivekitDelegateDelayedLeave.RunCtx(ctx, req.Data, h.API.RTCLivekitDelegateDelayedLeave)
+	case jsoncmd.ReqRTCJoin:
+		return jsoncmd.RTCJoin.RunCtx(ctx, req.Data, h.API.RTCJoin)
+	case jsoncmd.ReqRTCResume:
+		return jsoncmd.RTCResume.RunCtx(ctx, req.Data, h.API.RTCResume)
+	case jsoncmd.ReqRTCLeave:
+		return jsoncmd.RTCLeave.RunCtx(ctx, req.Data, h.API.RTCLeave)
+	case jsoncmd.ReqRTCSetVideo:
+		return jsoncmd.RTCSetVideo.RunCtx(ctx, req.Data, h.API.RTCSetVideo)
+	case jsoncmd.ReqRTCSubscribe:
+		return jsoncmd.RTCSubscribe.RunCtx(ctx, req.Data, h.API.RTCSubscribe)
+	case jsoncmd.ReqRTCDecline:
+		return jsoncmd.RTCDecline.RunCtx(ctx, req.Data, h.API.RTCDecline)
 	case jsoncmd.ReqGetMediaConfig:
 		return jsoncmd.GetMediaConfig.RunCtx(ctx, req.Data, h.API.GetMediaConfig)
 	case jsoncmd.ReqCalculateRoomID:
@@ -436,6 +450,10 @@ func (h *JSONAPI) Paginate(ctx context.Context, params *jsoncmd.PaginateParams) 
 
 func (h *JSONAPI) PaginateManual(ctx context.Context, params *jsoncmd.PaginateManualParams) (*jsoncmd.ManualPaginationResponse, error) {
 	return h.HiClient.PaginateManual(mautrix.WithMaxRetries(ctx, 0), params.RoomID, params.ThreadRoot, params.Since, params.Direction, params.Limit)
+}
+
+func (h *JSONAPI) GetThreads(ctx context.Context, params *jsoncmd.GetThreadsParams) (*jsoncmd.ManualPaginationResponse, error) {
+	return h.HiClient.GetThreads(mautrix.WithMaxRetries(ctx, 0), params)
 }
 
 func (h *JSONAPI) SearchLocal(ctx context.Context, params *jsoncmd.SearchParams) (*jsoncmd.ManualPaginationResponse, error) {
@@ -789,6 +807,7 @@ func (h *JSONAPI) RegisterHomeserverPush(ctx context.Context, params *mautrix.Pu
 }
 
 func (h *JSONAPI) ListenToDevice(ctx context.Context, listen bool) (bool, error) {
+	// TODO make this per-frontend
 	return h.ToDeviceInSync.Swap(listen), nil
 }
 
@@ -806,6 +825,31 @@ func (h *JSONAPI) RTCLivekitGetToken(ctx context.Context, req *mautrix.ReqRTCLiv
 
 func (h *JSONAPI) RTCLivekitDelegateDelayedLeave(ctx context.Context, req *mautrix.ReqRTCLivekitDelegateDelayedLeave) (*mautrix.RespRTCLivekitDelegateDelayedLeave, error) {
 	return h.Client.RTCLivekitDelegateDelayedLeave(ctx, req)
+}
+
+func (h *JSONAPI) RTCJoin(ctx context.Context, params *jsoncmd.RTCJoinParams) (*jsoncmd.RTCJoinResponse, error) {
+	return h.JoinRTC(ctx, params.RoomID, params.Video)
+}
+
+func (h *JSONAPI) RTCResume(ctx context.Context, params *jsoncmd.RTCResumeParams) (*jsoncmd.RTCResumeResponse, error) {
+	return h.ResumeRTC(ctx, params.MemberID)
+}
+
+func (h *JSONAPI) RTCLeave(ctx context.Context, params *jsoncmd.RTCLeaveParams) error {
+	h.LeaveRTC(ctx, params.MemberID)
+	return nil
+}
+
+func (h *JSONAPI) RTCSetVideo(ctx context.Context, params *jsoncmd.RTCSetVideoParams) error {
+	return h.SetRTCVideo(ctx, params.MemberID, params.Video)
+}
+
+func (h *JSONAPI) RTCSubscribe(ctx context.Context, params *jsoncmd.RTCSubscribeParams) (*mautrix.RespRTCLivekitGetToken, error) {
+	return h.SubscribeRTC(ctx, params.RoomID, params.Transport)
+}
+
+func (h *JSONAPI) RTCDecline(ctx context.Context, params *jsoncmd.RTCDeclineParams) error {
+	return h.DeclineRTC(ctx, params.RoomID, params.EventID)
 }
 
 func (h *JSONAPI) GetMediaConfig(ctx context.Context) (*mautrix.RespMediaConfig, error) {

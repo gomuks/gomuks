@@ -41,6 +41,7 @@ type GomuksRPC struct {
 	reqIDCounter        int64
 	lastReqID           int64
 	runID               string
+	listenerID          uint64
 	pendingRequests     map[int64]chan<- *jsoncmd.Container[json.RawMessage]
 }
 

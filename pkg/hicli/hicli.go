@@ -105,6 +105,9 @@ type HiClient struct {
 
 	pendingOAuthAutoDeviceCode atomic.Pointer[jsoncmd.OAuthPollDeviceCodeParams]
 
+	rtc       rtcState
+	frontends frontendTracker
+
 	lastOwnProfileFetch time.Time
 	ownProfileFetchLock sync.Mutex
 
@@ -176,6 +179,7 @@ func New(rawDB, cryptoDB *dbutil.Database, log zerolog.Logger, pickleKey []byte,
 		EventHandler: evtHandler,
 	}
 	c.API = &JSONAPI{HiClient: c}
+	c.rtc.stopCtx, c.rtc.stop = context.WithCancel(context.Background())
 	if cryptoDB != rawDB {
 		c.CryptoDB = cryptoDB
 	}
@@ -532,6 +536,7 @@ func (h *HiClient) ResetNetworkConnections() {
 
 func (h *HiClient) Stop() {
 	h.stopping = true
+	h.stopRTC()
 	h.stopSync()
 	h.syncLock.Lock()
 	//lint:ignore SA2001 just acquire the lock to make sure Sync is done

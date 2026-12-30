@@ -39,6 +39,7 @@ type GomuksAPI interface {
 	GetReceipts(ctx context.Context, params *GetReceiptsParams) (map[id.EventID][]*database.Receipt, error)
 	Paginate(ctx context.Context, params *PaginateParams) (*PaginationResponse, error)
 	PaginateManual(ctx context.Context, params *PaginateManualParams) (*ManualPaginationResponse, error)
+	GetThreads(ctx context.Context, params *GetThreadsParams) (*ManualPaginationResponse, error)
 	SearchLocal(ctx context.Context, params *SearchParams) (*ManualPaginationResponse, error)
 	SearchServer(ctx context.Context, params *SearchServerParams) (*ManualPaginationResponse, error)
 	GetMentions(ctx context.Context, params *GetMentionsParams) (*GetMentionsResponse, error)
@@ -81,6 +82,12 @@ type GomuksAPI interface {
 	GetRTCTransports(ctx context.Context) (*mautrix.RespRTCTransports, error)
 	RTCLivekitGetToken(ctx context.Context, req *mautrix.ReqRTCLivekitGetToken) (*mautrix.RespRTCLivekitGetToken, error)
 	RTCLivekitDelegateDelayedLeave(ctx context.Context, req *mautrix.ReqRTCLivekitDelegateDelayedLeave) (*mautrix.RespRTCLivekitDelegateDelayedLeave, error)
+	RTCJoin(ctx context.Context, params *RTCJoinParams) (*RTCJoinResponse, error)
+	RTCResume(ctx context.Context, params *RTCResumeParams) (*RTCResumeResponse, error)
+	RTCLeave(ctx context.Context, params *RTCLeaveParams) error
+	RTCSetVideo(ctx context.Context, params *RTCSetVideoParams) error
+	RTCSubscribe(ctx context.Context, params *RTCSubscribeParams) (*mautrix.RespRTCLivekitGetToken, error)
+	RTCDecline(ctx context.Context, params *RTCDeclineParams) error
 	GetMediaConfig(ctx context.Context) (*mautrix.RespMediaConfig, error)
 	CalculateRoomID(ctx context.Context, params *CalculateRoomIDParams) (id.RoomID, error)
 	GetCommandDefinitions(ctx context.Context) ([]*cmdschema.EventContent, error)

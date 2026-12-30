@@ -22,6 +22,7 @@ import (
 	"github.com/tidwall/sjson"
 	"go.mau.fi/util/emojirunes"
 	"go.mau.fi/util/exgjson"
+	"go.mau.fi/util/exmaps"
 	"go.mau.fi/util/exzerolog"
 	"go.mau.fi/util/jsontime"
 	"go.mau.fi/util/ptr"
@@ -44,6 +45,9 @@ type syncContext struct {
 
 	changedSpaces []id.RoomID
 	changedDMs    map[id.RoomID]id.UserID
+	// Rooms whose call state may have changed, which is worked out once the sync is saved, as
+	// that also updates what was last sent
+	changedRTC []id.RoomID
 }
 
 const (
@@ -104,7 +108,13 @@ func (h *HiClient) preProcessSyncResponse(ctx context.Context, resp *mautrix.Res
 		switch content := evt.Content.Parsed.(type) {
 		case *event.EncryptedEventContent:
 			unhandledDecrypted := h.Crypto.HandleEncryptedEvent(ctx, evt)
-			if unhandledDecrypted != nil && listenToDevice {
+			if unhandledDecrypted == nil {
+				continue
+			}
+			if rtcKey, ok := unhandledDecrypted.Content.Parsed.(*event.RTCEncryptionKeyEventContent); ok {
+				go h.handleRTCKey(context.WithoutCancel(ctx), unhandledDecrypted, rtcKey)
+			}
+			if listenToDevice {
 				syncTD = append(syncTD, &jsoncmd.SyncToDevice{
 					Sender:    evt.Sender,
 					Type:      unhandledDecrypted.Type,
@@ -238,6 +248,18 @@ func (h *HiClient) postProcessSyncResponse(ctx context.Context, resp *mautrix.Re
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to get top-level space IDs for sync after space edge changes")
 		}
 	}
+	for _, roomID := range syncCtx.changedRTC {
+		rtc := h.updateRoomRTC(ctx, roomID, false)
+		if rtc == nil {
+			continue
+		}
+		syncRoom, ok := syncCtx.evt.Rooms[roomID]
+		if !ok {
+			syncRoom = &jsoncmd.SyncRoom{}
+			syncCtx.evt.Rooms[roomID] = syncRoom
+		}
+		syncRoom.RTC = rtc
+	}
 	if !syncCtx.evt.IsEmpty() {
 		h.EventHandler(syncCtx.evt)
 	}
@@ -340,6 +362,8 @@ func (h *HiClient) processSyncResponse(ctx context.Context, resp *mautrix.RespSy
 				panic(fmt.Errorf("sync invariant error: changedDMs wasn't cleared, but room %s was added to response", roomID))
 			}
 			syncCtx.evt.Rooms[roomID] = &jsoncmd.SyncRoom{Meta: existingRoomData}
+			// Call invites ring in DMs only, so a changed DM user changes them too
+			syncCtx.changedRTC = append(syncCtx.changedRTC, roomID)
 		}
 	}
 	h.Account.NextBatch = resp.NextBatch
@@ -489,6 +513,7 @@ func (h *HiClient) processSyncLeftRoom(ctx context.Context, roomID id.RoomID, ro
 	}
 	syncCtx, ok := ctx.Value(syncContextKey).(*syncContext)
 	if ok {
+		syncCtx.changedRTC = append(syncCtx.changedRTC, roomID)
 		syncCtx.evt.LeftRooms = append(syncCtx.evt.LeftRooms, roomID)
 	}
 	return nil
@@ -734,6 +759,9 @@ func (h *HiClient) calculatePollStartLocalContent(ctx context.Context, dbEvt *da
 }
 
 func (h *HiClient) calculateLocalContent(ctx context.Context, dbEvt *database.Event, evt *event.Event) (*database.LocalContent, []id.ContentURI) {
+	if evt.Type == event.EventRTCMember {
+		return h.calculateRTCMemberLocalContent(ctx, dbEvt, evt), nil
+	}
 	if evt.Type != event.EventMessage && evt.Type != event.EventSticker && evt.Type != event.EventUnstablePollStart {
 		return dbEvt.LocalContent, nil
 	}
@@ -878,7 +906,33 @@ func (h *HiClient) processEvent(
 	checkDB bool,
 ) (*database.Event, error) {
 	latestEdit := evt.Unsigned.Relations.GetLatestEdit()
+	thread := evt.Unsigned.Relations.GetThread()
 	evt.Unsigned.Relations = nil // we don't want to save this to the database
+	processThread := func(dbEvt *database.Event) {
+		if thread == nil {
+			return
+		}
+		var dbLatest *database.Event
+		if latest := thread.LatestEvent; latest != nil && (latest.RoomID == "" || latest.RoomID == evt.RoomID) {
+			latest.RoomID = evt.RoomID
+			var err error
+			dbLatest, err = h.processEvent(ctx, latest, llSummary, decryptionQueue, true)
+			if err != nil {
+				zerolog.Ctx(ctx).Warn().Err(err).
+					Stringer("event_id", evt.ID).
+					Msg("Failed to process latest event in thread")
+				dbLatest = nil
+			} else if dbLatest.RedactedBy != "" {
+				return
+			}
+		}
+		err := h.DB.Event.UpdateThread(ctx, dbEvt, thread.Count, dbLatest)
+		if err != nil {
+			zerolog.Ctx(ctx).Warn().Err(err).
+				Stringer("event_id", evt.ID).
+				Msg("Failed to update thread aggregation")
+		}
+	}
 	processLatestEdit := func(dbEvt *database.Event) error {
 		if latestEdit != nil && (latestEdit.RoomID == "" || latestEdit.RoomID == evt.RoomID) {
 			latestEdit.RoomID = evt.RoomID
@@ -902,6 +956,7 @@ func (h *HiClient) processEvent(
 		if err != nil {
 			return nil, fmt.Errorf("failed to check if event %s exists: %w", evt.ID, err)
 		} else if dbEvt != nil && checkDB {
+			processThread(dbEvt)
 			return dbEvt, processLatestEdit(dbEvt)
 		} else if dbEvt != nil {
 			oldLocalContent = dbEvt.LocalContent
@@ -950,6 +1005,7 @@ func (h *HiClient) processEvent(
 	if err != nil {
 		return dbEvt, err
 	}
+	processThread(dbEvt)
 	if decryptedMautrixEvt != nil {
 		h.cacheMedia(ctx, decryptedMautrixEvt, dbEvt.RowID)
 	} else {
@@ -1058,6 +1114,21 @@ func (h *HiClient) processStateAndTimeline(
 		}
 		return dbEvt, nil
 	}
+	// The thread's latest event is added too, as it may not be one the frontend has, like after a redaction
+	addThreadRoot := func(rootID id.EventID) error {
+		root, err := addOldEvent(0, rootID)
+		if err != nil || root == nil || root.ThreadLatestRowID == 0 {
+			return err
+		} else if _, alreadyAdded := addedEvents[root.ThreadLatestRowID]; alreadyAdded {
+			return nil
+		}
+		latest, err := addOldEvent(root.ThreadLatestRowID, "")
+		if err != nil || latest == nil || latest.LastEditRowID == 0 {
+			return err
+		}
+		_, err = addOldEvent(latest.LastEditRowID, "")
+		return err
+	}
 	processRedaction := func(evt *event.Event) error {
 		dbEvt, err := addOldEvent(0, evt.Redacts)
 		if err != nil {
@@ -1074,6 +1145,11 @@ func (h *HiClient) processStateAndTimeline(
 			if err != nil {
 				return fmt.Errorf("failed to get relation target of redaction target: %w", err)
 			}
+		} else if dbEvt.RelationType == event.RelThread {
+			err = addThreadRoot(dbEvt.RelatesTo)
+			if err != nil {
+				return fmt.Errorf("failed to get thread root of redaction target: %w", err)
+			}
 		}
 		if updatedRoom.PreviewEventRowID == dbEvt.RowID || (updatedRoom.PreviewEventRowID == 0 && room.PreviewEventRowID == dbEvt.RowID) {
 			updatedRoom.PreviewEventRowID = 0
@@ -1081,9 +1157,24 @@ func (h *HiClient) processStateAndTimeline(
 		}
 		return nil
 	}
+	threadsWithAggregates := make(exmaps.Set[id.EventID])
+	for _, evt := range timeline.Events {
+		if evt.Unsigned.Relations.GetThread() != nil {
+			threadsWithAggregates.Add(evt.ID)
+		}
+	}
 	megolmSessionDiscarded := false
 	processNewEvent := func(evt *event.Event, isTimeline, isUnread bool) (database.EventRowID, error) {
 		evt.RoomID = room.ID
+		if isTimeline && evt.StateKey == nil {
+			relatesTo, relType := database.GetRelatesToFromBytes(evt.Content.VeryRaw)
+			if relType == event.RelThread && !threadsWithAggregates.Has(relatesTo) {
+				err := h.DB.Event.IncrementThreadCount(ctx, room.ID, relatesTo, evt.ID, evt.Unsigned.TransactionID)
+				if err != nil {
+					return -1, fmt.Errorf("failed to increment thread count: %w", err)
+				}
+			}
+		}
 		dbEvt, err := h.processEvent(ctx, evt, summary, decryptionQueue, false)
 		if err != nil {
 			return -1, err
@@ -1139,6 +1230,12 @@ func (h *HiClient) processStateAndTimeline(
 			_, err = addOldEvent(0, replyTo)
 			if err != nil {
 				return -1, fmt.Errorf("failed to get reply target of event: %w", err)
+			}
+		}
+		if dbEvt.RelationType == event.RelThread {
+			err = addThreadRoot(dbEvt.RelatesTo)
+			if err != nil {
+				return -1, fmt.Errorf("failed to get thread root of event: %w", err)
 			}
 		}
 		return dbEvt.RowID, nil
@@ -1327,6 +1424,10 @@ func (h *HiClient) processStateAndTimeline(
 		roomID := room.ID
 		if !syncRoomChanged {
 			room = nil
+		}
+		// Call invites ring in DMs only, so a changed DM user changes them too
+		if updatedRoom.DMUserID != nil || slices.ContainsFunc(allNewEvents, affectsRTC) {
+			syncCtx.changedRTC = append(syncCtx.changedRTC, roomID)
 		}
 		syncCtx.evt.Rooms[roomID] = &jsoncmd.SyncRoom{
 			Meta:        room,

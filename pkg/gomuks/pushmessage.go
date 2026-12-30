@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/rs/zerolog"
@@ -33,6 +34,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"go.mau.fi/gomuks/pkg/hicli"
 	"go.mau.fi/gomuks/pkg/hicli/database"
 	"go.mau.fi/gomuks/pkg/hicli/jsoncmd"
 )
@@ -56,6 +58,18 @@ type PushNewMessage struct {
 	Mention bool   `json:"mention,omitzero"`
 	Reply   bool   `json:"reply,omitzero"`
 	Sound   bool   `json:"sound,omitzero"`
+
+	Call *PushCall `json:"call,omitzero"`
+}
+
+type PushCall struct {
+	ExpiresAt jsontime.UnixMilli `json:"expires_at,omitzero"`
+	Ended     bool               `json:"ended,omitzero"`
+	Rings     bool               `json:"rings,omitzero"`
+}
+
+func (pnm *PushNewMessage) shouldRing() bool {
+	return pnm.Sound && pnm.Call != nil && pnm.Call.Rings && !pnm.Call.Ended
 }
 
 func (gmx *Gomuks) getFilePath(ctx context.Context, url string) string {
@@ -172,12 +186,24 @@ func (gmx *Gomuks) formatPushNotificationMessage(ctx context.Context, notif *jso
 	if notif.Event.Decrypted != nil {
 		rawContent = notif.Event.Decrypted
 	}
-	if evtType != event.EventMessage && evtType != event.EventSticker {
-		return nil
-	}
 	var content event.MessageEventContent
-	err := json.Unmarshal(rawContent, &content)
-	if err != nil {
+	var call *PushCall
+	if evtType == event.EventUnstableRTCInvite {
+		invite, withdrawal := hicli.ParseRTCInvite(evtType, rawContent)
+		if invite == nil {
+			return nil
+		}
+		call = &PushCall{Ended: withdrawal}
+		if !call.Ended {
+			expiresAt := invite.ExpiresAt(notif.Event.Timestamp.Time)
+			if time.Until(expiresAt) < 2*time.Second {
+				return nil
+			}
+			call.ExpiresAt = jsontime.UM(expiresAt)
+		}
+	} else if evtType != event.EventMessage && evtType != event.EventSticker {
+		return nil
+	} else if err := json.Unmarshal(rawContent, &content); err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).
 			Stringer("event_id", notif.Event.ID).
 			Msg("Failed to unmarshal message content to format push notification")
@@ -212,6 +238,11 @@ func (gmx *Gomuks) formatPushNotificationMessage(ctx context.Context, notif *jso
 			}
 		}
 	}
+	text := notif.Event.LocalContent.PreviewText
+	if call != nil {
+		call.Rings = isDM
+		text = "Started a call"
+	}
 	senderUser := gmx.getNotificationUser(ctx, notif.Room.ID, notif.Event.Sender)
 	var pmp NotificationUser
 	if content.BeeperPerMessageProfile != nil {
@@ -244,10 +275,11 @@ func (gmx *Gomuks) formatPushNotificationMessage(ctx context.Context, notif *jso
 
 		PerMessageProfile: pmp,
 
-		Text:    notif.Event.LocalContent.PreviewText,
+		Text:    text,
 		Image:   image,
 		Mention: content.Mentions.Has(gmx.Client.Account.UserID),
 		Reply:   content.RelatesTo.GetNonFallbackReplyTo() != "",
 		Sound:   notif.Sound,
+		Call:    call,
 	}
 }

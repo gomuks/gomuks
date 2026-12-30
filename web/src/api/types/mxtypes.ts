@@ -32,7 +32,8 @@ export type RoomType = "" |
 	"support.feline.policy.lists.msc.v1" |
 	"m.policy" |
 	"org.matrix.msc3417.call" |
-	"fi.mau.msc2545.image_pack"
+	"fi.mau.msc2545.image_pack" |
+	"de.gematik.tim.roomtype.default.v1"
 export type RelationType = "m.annotation" | "m.reference" | "m.replace" | "m.thread"
 export type Direction = "b" | "f"
 

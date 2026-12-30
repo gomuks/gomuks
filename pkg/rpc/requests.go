@@ -140,6 +140,10 @@ func (gr *GomuksRPC) PaginateManual(ctx context.Context, params *jsoncmd.Paginat
 	return executeRequest(gr, ctx, jsoncmd.PaginateManual, params)
 }
 
+func (gr *GomuksRPC) GetThreads(ctx context.Context, params *jsoncmd.GetThreadsParams) (*jsoncmd.ManualPaginationResponse, error) {
+	return executeRequest(gr, ctx, jsoncmd.GetThreads, params)
+}
+
 func (gr *GomuksRPC) SearchLocal(ctx context.Context, params *jsoncmd.SearchParams) (*jsoncmd.ManualPaginationResponse, error) {
 	return executeRequest(gr, ctx, jsoncmd.SearchLocal, params)
 }
@@ -306,6 +310,30 @@ func (gr *GomuksRPC) RTCLivekitGetToken(ctx context.Context, req *mautrix.ReqRTC
 
 func (gr *GomuksRPC) RTCLivekitDelegateDelayedLeave(ctx context.Context, req *mautrix.ReqRTCLivekitDelegateDelayedLeave) (*mautrix.RespRTCLivekitDelegateDelayedLeave, error) {
 	return executeRequest(gr, ctx, jsoncmd.RTCLivekitDelegateDelayedLeave, req)
+}
+
+func (gr *GomuksRPC) RTCJoin(ctx context.Context, params *jsoncmd.RTCJoinParams) (*jsoncmd.RTCJoinResponse, error) {
+	return executeRequest(gr, ctx, jsoncmd.RTCJoin, params)
+}
+
+func (gr *GomuksRPC) RTCResume(ctx context.Context, params *jsoncmd.RTCResumeParams) (*jsoncmd.RTCResumeResponse, error) {
+	return executeRequest(gr, ctx, jsoncmd.RTCResume, params)
+}
+
+func (gr *GomuksRPC) RTCLeave(ctx context.Context, params *jsoncmd.RTCLeaveParams) error {
+	return executeRequestNoResponse(gr, ctx, jsoncmd.RTCLeave, params)
+}
+
+func (gr *GomuksRPC) RTCSetVideo(ctx context.Context, params *jsoncmd.RTCSetVideoParams) error {
+	return executeRequestNoResponse(gr, ctx, jsoncmd.RTCSetVideo, params)
+}
+
+func (gr *GomuksRPC) RTCSubscribe(ctx context.Context, params *jsoncmd.RTCSubscribeParams) (*mautrix.RespRTCLivekitGetToken, error) {
+	return executeRequest(gr, ctx, jsoncmd.RTCSubscribe, params)
+}
+
+func (gr *GomuksRPC) RTCDecline(ctx context.Context, params *jsoncmd.RTCDeclineParams) error {
+	return executeRequestNoResponse(gr, ctx, jsoncmd.RTCDecline, params)
 }
 
 func (gr *GomuksRPC) GetMediaConfig(ctx context.Context) (*mautrix.RespMediaConfig, error) {

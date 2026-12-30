@@ -27,6 +27,7 @@ import (
 	"maunium.net/go/mautrix/crypto"
 	"maunium.net/go/mautrix/id"
 
+	"go.mau.fi/gomuks/pkg/hicli"
 	"go.mau.fi/gomuks/pkg/hicli/database"
 )
 
@@ -74,7 +75,7 @@ func (gmx *Gomuks) handlePushForEvent(ctx context.Context, roomID id.RoomID, eve
 		return nil, fmt.Errorf("failed to get room info: %w", err)
 	}
 	var notification *PushNewMessage
-	if evt != nil && evt.UnreadType.Is(database.UnreadTypeNotify) {
+	if evt != nil && (evt.UnreadType.Is(database.UnreadTypeNotify) || hicli.IsRTCWithdrawal(evt.GetType(), evt.GetContent())) {
 		notification = gmx.formatPushNotificationMessage(ctx, evt.ToSyncNotification(room)).toFFINotification()
 	}
 	// TODO fetch from server if room wasn't found?

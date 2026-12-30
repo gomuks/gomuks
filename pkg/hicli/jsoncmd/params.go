@@ -293,6 +293,15 @@ type PaginateManualParams struct {
 	Limit     int               `json:"limit"`
 }
 
+type GetThreadsParams struct {
+	RoomID id.RoomID `json:"room_id"`
+	// Whether to get all threads, or only ones the user has participated in. Defaults to all.
+	Include mautrix.ThreadInclude `json:"include,omitempty"`
+	// `next_batch` token from a previous request. Omit to start from the most recent threads.
+	Since string `json:"since,omitempty"`
+	Limit int    `json:"limit,omitzero"`
+}
+
 type SearchParams struct {
 	// The search term to search for. This is passed directly to an SQLite fts5 MATCH query.
 	SearchTerm string `json:"search_term"`
@@ -498,4 +507,35 @@ type OAuthPollDeviceCodeParams struct {
 	HomeserverURL string `json:"homeserver_url"`
 	StepUpAuth    bool   `json:"step_up_auth"`
 	oauth.PollDeviceCodeParams
+}
+
+type RTCJoinParams struct {
+	RoomID id.RoomID `json:"room_id"`
+	Video  bool      `json:"video"`
+}
+
+type RTCResumeParams struct {
+	// The member ID returned by rtc_join.
+	MemberID string `json:"member_id"`
+}
+
+type RTCLeaveParams struct {
+	// The member ID returned by rtc_join. Leaving is ignored if another call was joined since.
+	MemberID string `json:"member_id"`
+}
+
+type RTCSetVideoParams struct {
+	MemberID string `json:"member_id"`
+	Video    bool   `json:"video"`
+}
+
+type RTCSubscribeParams struct {
+	RoomID id.RoomID `json:"room_id"`
+	// The transport of a member, as in their member event.
+	Transport *event.RTCTransport `json:"transport"`
+}
+
+type RTCDeclineParams struct {
+	RoomID  id.RoomID  `json:"room_id"`
+	EventID id.EventID `json:"event_id"`
 }

@@ -127,11 +127,16 @@ func (h *HiClient) bgHandleReceivedMegolmSession(
 		if err != nil {
 			log.Err(err).Msg("Failed to save decrypted events")
 		} else {
+			rtc, extraEventChanges := h.rtcEventsDecrypted(ctx, roomID, decrypted)
+			if len(extraEventChanges) > 0 {
+				decrypted = append(decrypted, extraEventChanges...)
+			}
 			h.EventHandler(&jsoncmd.EventsDecrypted{
 				Events:            decrypted,
 				PreviewEventRowID: newPreview,
 				SortingTimestamp:  newSortingTimestamp,
 				RoomID:            roomID,
+				RTC:               rtc,
 			})
 		}
 	}
