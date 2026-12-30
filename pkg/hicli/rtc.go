@@ -340,8 +340,8 @@ func (h *HiClient) getRoomsWithRTC(ctx context.Context) []id.RoomID {
 	return rooms
 }
 
-// loadRoomRTC works out the call in a room, or nil if it has never had one.
-func (h *HiClient) loadRoomRTC(ctx context.Context, roomID id.RoomID) (*jsoncmd.RoomRTC, error) {
+// GetRoomRTC works out the call in a room, or nil if it has never had one.
+func (h *HiClient) GetRoomRTC(ctx context.Context, roomID id.RoomID) (*jsoncmd.RoomRTC, error) {
 	room, err := h.DB.Room.Get(ctx, roomID)
 	if err != nil || room == nil {
 		return nil, err
@@ -402,7 +402,7 @@ func (h *HiClient) updateRoomRTC(ctx context.Context, roomID id.RoomID, force bo
 	}
 	h.rtc.stateLock.Lock()
 	defer h.rtc.stateLock.Unlock()
-	state, err := h.loadRoomRTC(ctx, roomID)
+	state, err := h.GetRoomRTC(ctx, roomID)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Stringer("room_id", roomID).Msg("Failed to work out call state")
 		return nil
@@ -540,7 +540,7 @@ func (h *HiClient) JoinRTC(ctx context.Context, roomID id.RoomID, video bool) (*
 	log := zerolog.Ctx(ctx).With().Stringer("room_id", roomID).Logger()
 	ctx = log.WithContext(ctx)
 
-	state, err := h.loadRoomRTC(ctx, roomID)
+	state, err := h.GetRoomRTC(ctx, roomID)
 	if err != nil {
 		return nil, err
 	} else if state == nil {

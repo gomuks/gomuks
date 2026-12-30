@@ -81,6 +81,18 @@ var pushClient = &http.Client{
 
 var DisablePush = false
 
+func (gmx *Gomuks) isStaleCallInvite(ctx context.Context, msg *PushNewMessage) bool {
+	if !msg.shouldRing() {
+		return false
+	}
+	rtc, err := gmx.Client.GetRoomRTC(ctx, msg.RoomID)
+	if err != nil {
+		zerolog.Ctx(ctx).Err(err).Stringer("event_id", msg.EventID).Msg("Failed to check if call invite is stale")
+		return false
+	}
+	return rtc == nil || rtc.Invite == nil || rtc.Invite.EventID != msg.EventID || !rtc.Invite.Rings
+}
+
 func (gmx *Gomuks) SendPushNotifications(sync *jsoncmd.SyncComplete) {
 	var ctx context.Context
 	var push PushNotification
@@ -99,7 +111,7 @@ func (gmx *Gomuks) SendPushNotifications(sync *jsoncmd.SyncComplete) {
 					Logger().WithContext(context.Background())
 			}
 			msg := gmx.formatPushNotificationMessage(ctx, notif)
-			if msg == nil {
+			if msg == nil || gmx.isStaleCallInvite(ctx, msg) {
 				continue
 			}
 			if gmx.DesktopKey != "" {
