@@ -42,6 +42,7 @@ const (
 	rtcDelegatedLeaveDelay = time.Hour
 	rtcLeaveDelay          = 15 * time.Second
 	rtcRestartLeaveEvery   = 5 * time.Second
+	rtcCheckSessionEvery   = 10 * time.Second
 
 	rtcStopTimeout = 2 * time.Second
 
@@ -88,6 +89,10 @@ type rtcCall struct {
 	delayID       id.DelayID
 	membership    *event.RTCMemberEventContent
 	memberEventID id.EventID
+	// The Megolm session that the latest membership was encrypted with
+	memberSessionID id.SessionID
+	// The scheduled leave ID, unless it has been delegated to the SFU
+	restartDelayID atomic.Pointer[id.DelayID]
 	// Whether the membership has been received from the server, after which it disappearing ends the call
 	seenOwnMembership bool
 	// When the invite sent on starting the call expires, until someone answers it
@@ -112,6 +117,15 @@ type rtcKey struct {
 	sender    id.UserID
 	senderKey id.SenderKey
 	content   *event.RTCEncryptionKeyEventContent
+}
+
+func (call *rtcCall) setLeave(delayID id.DelayID, delegated bool) {
+	call.delayID = delayID
+	if delegated {
+		call.restartDelayID.Store(nil)
+	} else {
+		call.restartDelayID.Store(&delayID)
+	}
 }
 
 func parseRTCEvent[T any](evt *database.Event, evtType event.Type) *T {
@@ -479,17 +493,20 @@ func (h *HiClient) emitRoomRTC(ctx context.Context, roomID id.RoomID) {
 	}
 }
 
-func (h *HiClient) sendRTCEvent(ctx context.Context, roomID id.RoomID, evtType event.Type, content any, sticky, delay time.Duration) (string, error) {
+func (h *HiClient) sendRTCEvent(ctx context.Context, roomID id.RoomID, evtType event.Type, content any, sticky, delay time.Duration) (eventOrDelayID string, sessionID id.SessionID, err error) {
 	room, err := h.DB.Room.Get(ctx, roomID)
 	if err != nil {
-		return "", fmt.Errorf("failed to get room metadata: %w", err)
+		return "", "", fmt.Errorf("failed to get room metadata: %w", err)
 	} else if room == nil {
-		return "", fmt.Errorf("unknown room")
+		return "", "", fmt.Errorf("unknown room")
 	}
 	if room.EncryptionEvent != nil {
-		if content, err = h.Encrypt(ctx, room, evtType, content); err != nil {
-			return "", err
+		encrypted, err := h.Encrypt(ctx, room, evtType, content)
+		if err != nil {
+			return "", "", err
 		}
+		content = encrypted
+		sessionID = encrypted.SessionID
 		evtType = event.EventEncrypted
 	}
 	resp, err := h.Client.SendMessageEvent(ctx, roomID, evtType, content, mautrix.ReqSendEvent{
@@ -497,11 +514,11 @@ func (h *HiClient) sendRTCEvent(ctx context.Context, roomID id.RoomID, evtType e
 		UnstableStickyDuration: sticky,
 	})
 	if err != nil {
-		return "", err
+		return "", "", err
 	} else if delay > 0 {
-		return string(resp.UnstableDelayID), nil
+		return string(resp.UnstableDelayID), sessionID, nil
 	}
-	return string(resp.EventID), nil
+	return string(resp.EventID), sessionID, nil
 }
 
 func rtcLeave(call *rtcCall, code string) *event.RTCMemberEventContent {
@@ -514,14 +531,82 @@ func rtcLeave(call *rtcCall, code string) *event.RTCMemberEventContent {
 }
 
 func (h *HiClient) scheduleRTCLeave(ctx context.Context, call *rtcCall, delay time.Duration) (id.DelayID, error) {
-	delayID, err := h.sendRTCEvent(ctx, call.roomID, event.EventRTCMember, rtcLeave(call, event.RTCLeaveCodeDelayedLeave), event.MaxStickyDuration, delay)
+	delayID, _, err := h.sendRTCEvent(ctx, call.roomID, event.EventRTCMember, rtcLeave(call, event.RTCLeaveCodeDelayedLeave), event.MaxStickyDuration, delay)
 	return id.DelayID(delayID), err
 }
 
+// delegateRTCLeave schedules a leave that the SFU sends when it notices that the member is gone.
+func (h *HiClient) delegateRTCLeave(ctx context.Context, call *rtcCall) (id.DelayID, error) {
+	delayID, err := h.scheduleRTCLeave(ctx, call, rtcDelegatedLeaveDelay)
+	if err != nil {
+		return "", err
+	}
+	_, err = h.Client.RTCLivekitDelegateDelayedLeave(ctx, &mautrix.ReqRTCLivekitDelegateDelayedLeave{
+		URL:      call.membership.Transports.Published[0].URL,
+		RoomID:   call.roomID,
+		SlotID:   event.RTCCallSlotID,
+		MemberID: call.memberID,
+		DelayID:  delayID,
+	})
+	if err != nil {
+		h.cancelRTCLeave(ctx, delayID)
+		return "", err
+	}
+	return delayID, nil
+}
+
+func (h *HiClient) cancelRTCLeave(ctx context.Context, delayID id.DelayID) {
+	_, err := h.Client.UpdateDelayedEvent(ctx, &mautrix.ReqUpdateDelayedEvent{DelayID: delayID, Action: event.DelayActionCancel})
+	if err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to cancel a scheduled leave that isn't needed anymore")
+	}
+}
+
+// replaceRTCLeave replaces the scheduled leave with one encrypted with the current Megolm session.
+func (h *HiClient) replaceRTCLeave(ctx context.Context, call *rtcCall) error {
+	prevDelayID := call.delayID
+	delegated := call.restartDelayID.Load() == nil
+	var delayID id.DelayID
+	var err error
+	if delegated {
+		delayID, err = h.delegateRTCLeave(ctx, call)
+	} else {
+		delayID, err = h.scheduleRTCLeave(ctx, call, rtcLeaveDelay)
+	}
+	if err != nil {
+		// The SFU may have dropped the previous delegation even if the request failed, so restart it here
+		call.setLeave(prevDelayID, false)
+		return err
+	}
+	call.setLeave(delayID, delegated)
+	h.cancelRTCLeave(ctx, prevDelayID)
+	return nil
+}
+
+// isRTCSessionOutdated returns whether the Megolm session of the membership was replaced or discarded, which
+// happens when there are new members or devices in the room, who can't decrypt events sent with the old one.
+func (h *HiClient) isRTCSessionOutdated(ctx context.Context, call *rtcCall) bool {
+	if !call.encrypted {
+		return false
+	}
+	session, err := h.CryptoStore.GetOutboundGroupSession(ctx, call.roomID)
+	if err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to get megolm session to check if call membership needs to be resent")
+		return false
+	}
+	return session == nil || session.ID() != call.memberSessionID
+}
+
 func (h *HiClient) sendRTCMembership(ctx context.Context, call *rtcCall) error {
-	eventID, err := h.sendRTCEvent(ctx, call.roomID, event.EventRTCMember, call.membership, event.MaxStickyDuration, 0)
+	if call.memberEventID != "" && h.isRTCSessionOutdated(ctx, call) {
+		if err := h.replaceRTCLeave(ctx, call); err != nil {
+			zerolog.Ctx(ctx).Err(err).Msg("Failed to replace scheduled leave after megolm session changed")
+		}
+	}
+	eventID, sessionID, err := h.sendRTCEvent(ctx, call.roomID, event.EventRTCMember, call.membership, event.MaxStickyDuration, 0)
 	if err == nil {
 		call.memberEventID = id.EventID(eventID)
+		call.memberSessionID = sessionID
 	}
 	return err
 }
@@ -535,7 +620,7 @@ func rtcIntent(video bool) string {
 
 func (h *HiClient) sendRTCInvite(ctx context.Context, roomID id.RoomID, invite *event.RTCInviteEventContent) error {
 	invite.StickyKey = event.RTCCallSlotID
-	_, err := h.sendRTCEvent(ctx, roomID, event.EventUnstableRTCInvite, invite, event.RTCInviteMaxLifetime, 0)
+	_, _, err := h.sendRTCEvent(ctx, roomID, event.EventUnstableRTCInvite, invite, event.RTCInviteMaxLifetime, 0)
 	return err
 }
 
@@ -624,24 +709,13 @@ func (h *HiClient) JoinRTC(ctx context.Context, roomID id.RoomID, video bool) (*
 	// Schedule the leave first to ensure there's never a membership without one, and a short one,
 	// kept from being sent until the SFU takes over, so that if gomuks dies at any point, even
 	// while joining, the membership ends within seconds rather than when a delegated one would
-	if call.delayID, err = h.scheduleRTCLeave(ctx, call, rtcLeaveDelay); err != nil {
+	shortDelayID, err := h.scheduleRTCLeave(ctx, call, rtcLeaveDelay)
+	if err != nil {
 		return fail(fmt.Errorf("failed to schedule leaving the call: %w", err))
 	}
-	restartCtx, stopRestarting := context.WithCancel(loopCtx)
-	call.stop = func() {
-		stopRestarting()
-		stop()
-	}
-	shortDelayID := call.delayID
-	go repeat(restartCtx, rtcRestartLeaveEvery, func(ctx context.Context) {
-		if h.frontends.callOwnerGone() {
-			h.leaveAbandonedRTC(ctx, call)
-			return
-		}
-		_, err := h.Client.UpdateDelayedEvent(ctx, &mautrix.ReqUpdateDelayedEvent{DelayID: shortDelayID, Action: event.DelayActionRestart})
-		if err != nil && ctx.Err() == nil {
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to restart leaving the call")
-		}
+	call.setLeave(shortDelayID, false)
+	go repeat(loopCtx, rtcRestartLeaveEvery, func(ctx context.Context) {
+		h.restartRTCLeave(ctx, call)
 	})
 	call.membership = &event.RTCMemberEventContent{
 		SlotID: event.RTCCallSlotID,
@@ -659,6 +733,16 @@ func (h *HiClient) JoinRTC(ctx context.Context, roomID id.RoomID, video bool) (*
 	}
 	if err = h.sendRTCMembership(ctx, call); err != nil {
 		return fail(fmt.Errorf("failed to join the call: %w", err))
+	}
+	if call.encrypted {
+		go h.repeatInRTC(loopCtx, call, rtcCheckSessionEvery, func(ctx context.Context) time.Duration {
+			if h.isRTCSessionOutdated(ctx, call) {
+				if err := h.sendRTCMembership(ctx, call); err != nil {
+					zerolog.Ctx(ctx).Err(err).Msg("Failed to resend call membership after megolm session changed")
+				}
+			}
+			return rtcCheckSessionEvery
+		})
 	}
 	go h.repeatInRTC(loopCtx, call, rtcRenewEvery, func(ctx context.Context) time.Duration {
 		if err := h.sendRTCMembership(ctx, call); err != nil {
@@ -682,31 +766,13 @@ func (h *HiClient) JoinRTC(ctx context.Context, roomID id.RoomID, video bool) (*
 	if transport.ServerName == "" {
 		// The short leave is only replaced once the SFU has the delegated one, so a crash in between
 		// at worst leaves both scheduled, the later of which is for a member that's already left
-		delegatedID, err := h.scheduleRTCLeave(ctx, call, rtcDelegatedLeaveDelay)
-		if err == nil {
-			_, err = h.Client.RTCLivekitDelegateDelayedLeave(ctx, &mautrix.ReqRTCLivekitDelegateDelayedLeave{
-				URL:      transport.URL,
-				RoomID:   roomID,
-				SlotID:   event.RTCCallSlotID,
-				MemberID: memberID,
-				DelayID:  delegatedID,
-			})
-			if err != nil {
-				_, _ = h.Client.UpdateDelayedEvent(ctx, &mautrix.ReqUpdateDelayedEvent{DelayID: delegatedID, Action: event.DelayActionCancel})
-			}
-		}
+		delegatedID, err := h.delegateRTCLeave(ctx, call)
 		if err != nil {
 			// Only the user's own homeserver can delegate, other SFUs keep restarting the short one here
 			log.Debug().Err(err).Msg("Couldn't delegate leaving the call, restarting it here")
 		} else {
-			call.delayID = delegatedID
-			_, err = h.Client.UpdateDelayedEvent(ctx, &mautrix.ReqUpdateDelayedEvent{DelayID: shortDelayID, Action: event.DelayActionCancel})
-			if err != nil {
-				// It would end the call if it was sent, so keep restarting it
-				log.Warn().Err(err).Msg("Failed to cancel the leave that was replaced by a delegated one")
-			} else {
-				stopRestarting()
-			}
+			call.setLeave(delegatedID, true)
+			h.cancelRTCLeave(ctx, shortDelayID)
 		}
 	}
 
@@ -754,12 +820,29 @@ func (h *HiClient) LeaveRTC(ctx context.Context, memberID string) {
 	}
 }
 
+// restartRTCLeave restarts the scheduled leave if the SFU isn't handling it, or leaves the call if
+// the frontend in it has disappeared, which the SFU would notice otherwise.
+func (h *HiClient) restartRTCLeave(ctx context.Context, call *rtcCall) {
+	delayID := call.restartDelayID.Load()
+	if delayID == nil {
+		return
+	} else if h.frontends.callOwnerGone() {
+		h.leaveAbandonedRTC(ctx, call)
+		return
+	}
+	_, err := h.Client.UpdateDelayedEvent(ctx, &mautrix.ReqUpdateDelayedEvent{DelayID: *delayID, Action: event.DelayActionRestart})
+	// It may have been replaced during the request
+	if err != nil && ctx.Err() == nil && call.restartDelayID.Load() == delayID {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to restart leaving the call")
+	}
+}
+
 // leaveAbandonedRTC leaves a call whose frontend has disappeared, unless the call was left or the
-// SFU took over noticing that while waiting for the lock, which cancels the context.
+// SFU took over noticing that while waiting for the lock.
 func (h *HiClient) leaveAbandonedRTC(ctx context.Context, call *rtcCall) {
 	h.rtc.lock.Lock()
 	defer h.rtc.lock.Unlock()
-	if ctx.Err() != nil || h.rtc.call != call || !h.frontends.callOwnerGone() {
+	if h.rtc.call != call || call.restartDelayID.Load() == nil || !h.frontends.callOwnerGone() {
 		return
 	}
 	zerolog.Ctx(ctx).Warn().Msg("Leaving call as the frontend that was in it is gone")
@@ -879,7 +962,7 @@ func (h *HiClient) leaveRTC(ctx context.Context) {
 			if state != nil && !state.SlotOpen {
 				code = event.RTCLeaveCodeSlotClosed
 			}
-			_, err := h.sendRTCEvent(ctx, call.roomID, event.EventRTCMember, rtcLeave(call, code), event.MaxStickyDuration, 0)
+			_, _, err := h.sendRTCEvent(ctx, call.roomID, event.EventRTCMember, rtcLeave(call, code), event.MaxStickyDuration, 0)
 			if err != nil {
 				log.Err(err).Msg("Failed to leave the call, sending the scheduled leave instead")
 				action = event.DelayActionSend
@@ -910,7 +993,7 @@ func (h *HiClient) stopRTC() {
 }
 
 func (h *HiClient) DeclineRTC(ctx context.Context, roomID id.RoomID, inviteID id.EventID) error {
-	_, err := h.sendRTCEvent(ctx, roomID, event.EventUnstableRTCDecline, &event.RTCDeclineEventContent{
+	_, _, err := h.sendRTCEvent(ctx, roomID, event.EventUnstableRTCDecline, &event.RTCDeclineEventContent{
 		RelatesTo: event.RelatesTo{Type: event.RelReference, EventID: inviteID},
 		StickyKey: inviteID.String(),
 	}, event.RTCInviteMaxLifetime, 0)
