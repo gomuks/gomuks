@@ -65,39 +65,17 @@ func (p *pushRoom) GetPowerLevels() *event.PowerLevelsEventContent {
 	if p.pl != nil {
 		return p.pl
 	}
-	evt, err := p.h.DB.CurrentState.Get(p.ctx, p.roomID, event.StatePowerLevels, "")
+	pls, err := p.h.ClientStore.GetPowerLevels(p.ctx, p.roomID)
 	if err != nil {
 		zerolog.Ctx(p.ctx).Err(err).
 			Stringer("room_id", p.roomID).
 			Msg("Failed to get power levels in push rule evaluator")
-		return nil
-	} else if evt == nil {
+	} else if pls == nil {
 		zerolog.Ctx(p.ctx).Warn().
 			Stringer("room_id", p.roomID).
 			Msg("Power level event not found in push rule evaluator")
-		return nil
-	}
-	err = json.Unmarshal(evt.Content, &p.pl)
-	if err != nil {
-		zerolog.Ctx(p.ctx).Err(err).
-			Stringer("room_id", p.roomID).
-			Msg("Failed to unmarshal power levels in push rule evaluator")
-		return nil
-	}
-	createEvt, err := p.h.DB.CurrentState.Get(p.ctx, p.roomID, event.StateCreate, "")
-	if err != nil {
-		zerolog.Ctx(p.ctx).Err(err).
-			Stringer("room_id", p.roomID).
-			Msg("Failed to get creation content in push rule evaluator")
-		return nil
-	} else if createEvt == nil {
-		zerolog.Ctx(p.ctx).Warn().
-			Stringer("room_id", p.roomID).
-			Msg("Create event not found in push rule evaluator")
-		return nil
 	} else {
-		p.pl.CreateEvent = createEvt.AsRawMautrix()
-		_ = p.pl.CreateEvent.Content.ParseRaw(event.StateCreate)
+		p.pl = pls
 	}
 	return p.pl
 }
@@ -108,9 +86,11 @@ var (
 )
 
 func (h *HiClient) evaluatePushRules(ctx context.Context, llSummary *mautrix.LazyLoadSummary, baseType database.UnreadType, evt *event.Event) (database.UnreadType, string) {
-	if !h.firstSyncReceived && baseType == database.UnreadTypeNone {
+	if !h.firstSyncReceived && baseType == database.UnreadTypeNone && evt.Type != event.EventUnstableRTCInvite {
 		// Skip evaluating push rules that are unlikely to match for the initial sync
 		return baseType, ""
+	} else if IsRTCWithdrawal(evt.Type, evt.Content.VeryRaw) {
+		return baseType, "gomuks:rtc_withdrawal"
 	}
 	rule := h.PushRules.Load().GetMatchingRule(&pushRoom{
 		ctx:    ctx,

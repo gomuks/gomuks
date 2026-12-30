@@ -44,6 +44,9 @@ type syncContext struct {
 
 	changedSpaces []id.RoomID
 	changedDMs    map[id.RoomID]id.UserID
+	// Rooms whose call state may have changed, which is worked out once the sync is saved, as
+	// that also updates what was last sent
+	changedRTC []id.RoomID
 }
 
 func (sc *syncContext) getChangedDM(roomID id.RoomID) (id.UserID, bool) {
@@ -99,7 +102,13 @@ func (h *HiClient) preProcessSyncResponse(ctx context.Context, resp *mautrix.Res
 		switch content := evt.Content.Parsed.(type) {
 		case *event.EncryptedEventContent:
 			unhandledDecrypted := h.Crypto.HandleEncryptedEvent(ctx, evt)
-			if unhandledDecrypted != nil && listenToDevice {
+			if unhandledDecrypted == nil {
+				continue
+			}
+			if rtcKey, ok := unhandledDecrypted.Content.Parsed.(*event.RTCEncryptionKeyEventContent); ok {
+				go h.handleRTCKey(context.WithoutCancel(ctx), unhandledDecrypted, rtcKey)
+			}
+			if listenToDevice {
 				syncTD = append(syncTD, &jsoncmd.SyncToDevice{
 					Sender:    evt.Sender,
 					Type:      unhandledDecrypted.Type,
@@ -233,6 +242,18 @@ func (h *HiClient) postProcessSyncResponse(ctx context.Context, resp *mautrix.Re
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to get top-level space IDs for sync after space edge changes")
 		}
 	}
+	for _, roomID := range syncCtx.changedRTC {
+		rtc := h.updateRoomRTC(ctx, roomID, false)
+		if rtc == nil {
+			continue
+		}
+		syncRoom, ok := syncCtx.evt.Rooms[roomID]
+		if !ok {
+			syncRoom = &jsoncmd.SyncRoom{}
+			syncCtx.evt.Rooms[roomID] = syncRoom
+		}
+		syncRoom.RTC = rtc
+	}
 	if !syncCtx.evt.IsEmpty() {
 		h.EventHandler(syncCtx.evt)
 	}
@@ -335,6 +356,8 @@ func (h *HiClient) processSyncResponse(ctx context.Context, resp *mautrix.RespSy
 				panic(fmt.Errorf("sync invariant error: changedDMs wasn't cleared, but room %s was added to response", roomID))
 			}
 			syncCtx.evt.Rooms[roomID] = &jsoncmd.SyncRoom{Meta: existingRoomData}
+			// Call invites ring in DMs only, so a changed DM user changes them too
+			syncCtx.changedRTC = append(syncCtx.changedRTC, roomID)
 		}
 	}
 	h.Account.NextBatch = resp.NextBatch
@@ -484,6 +507,7 @@ func (h *HiClient) processSyncLeftRoom(ctx context.Context, roomID id.RoomID, ro
 	}
 	syncCtx, ok := ctx.Value(syncContextKey).(*syncContext)
 	if ok {
+		syncCtx.changedRTC = append(syncCtx.changedRTC, roomID)
 		syncCtx.evt.LeftRooms = append(syncCtx.evt.LeftRooms, roomID)
 	}
 	return nil
@@ -719,6 +743,9 @@ func (h *HiClient) calculatePollStartLocalContent(ctx context.Context, dbEvt *da
 }
 
 func (h *HiClient) calculateLocalContent(ctx context.Context, dbEvt *database.Event, evt *event.Event) (*database.LocalContent, []id.ContentURI) {
+	if evt.Type == event.EventRTCMember {
+		return h.calculateRTCMemberLocalContent(ctx, dbEvt, evt), nil
+	}
 	if evt.Type != event.EventMessage && evt.Type != event.EventSticker && evt.Type != event.EventUnstablePollStart {
 		return dbEvt.LocalContent, nil
 	}
@@ -1381,6 +1408,10 @@ func (h *HiClient) processStateAndTimeline(
 		roomID := room.ID
 		if !syncRoomChanged {
 			room = nil
+		}
+		// Call invites ring in DMs only, so a changed DM user changes them too
+		if updatedRoom.DMUserID != nil || slices.ContainsFunc(allNewEvents, affectsRTC) {
+			syncCtx.changedRTC = append(syncCtx.changedRTC, roomID)
 		}
 		syncCtx.evt.Rooms[roomID] = &jsoncmd.SyncRoom{
 			Meta:        room,

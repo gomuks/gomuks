@@ -162,6 +162,18 @@ paths:
             The server will refuse requests that are over 2 minutes old (or more than 30 seconds into the future).
           schema:
             type: integer
+        - name: run_id
+          in: query
+          description: The run ID received from the event stream. Required if `listener_id` is set.
+          schema:
+            type: integer
+        - name: listener_id
+          in: query
+          description: |
+            The listener ID received from the event stream that belongs to the client sending this request.
+            This should only be used for call-related requests that need to track the frontend.
+          schema:
+            type: integer
       responses:
         "200":
           description: Successfully executed command.

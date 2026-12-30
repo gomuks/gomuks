@@ -29,6 +29,7 @@ type contextKey int
 const (
 	syncContextKey contextKey = iota
 	eventDecryptionLockContextKey
+	frontendIDContextKey
 )
 
 var isDatabaseBusyError = func(error) bool {

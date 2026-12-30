@@ -30,6 +30,10 @@ const (
 			encryption = EXCLUDED.encryption,
 			expiration = EXCLUDED.expiration
 	`
+	removeVoIPTokenQuery = `
+		UPDATE push_registration SET data = json_remove(data, '$.voip_token')
+		WHERE device_id = $1 AND type = 'apns' AND data->>'$.voip_token' = $2
+	`
 )
 
 type PushRegistrationQuery struct {
@@ -42,6 +46,10 @@ func (prq *PushRegistrationQuery) Put(ctx context.Context, reg *PushRegistration
 
 func (seq *PushRegistrationQuery) GetAll(ctx context.Context) ([]*PushRegistration, error) {
 	return seq.QueryMany(ctx, getNonExpiredPushTargets, time.Now().Unix())
+}
+
+func (prq *PushRegistrationQuery) RemoveVoIPToken(ctx context.Context, deviceID, voipToken string) error {
+	return prq.Exec(ctx, removeVoIPTokenQuery, deviceID, voipToken)
 }
 
 type PushType string
@@ -70,6 +78,8 @@ type PushRegistration struct {
 	// (`endpoint` string and `keys` object with `p256dh` and `auth` strings).
 	// For APNs, this is a JSON object containing the hex-encoded device token as `token`, the bundle ID
 	// as `app_id`, and optionally `gateway` and `sandbox` (true if the token is for the sandbox environment).
+	// It may also contain a hex-encoded PushKit token as `voip_token`, which is used instead of `token` for ringing
+	// calls. The app must report a call to CallKit for each push sent to it. The end of a call is not sent as a push.
 	Data json.RawMessage `json:"data"`
 	// An optional gomuks-specific encryption configuration. Required for FCM and APNs,
 	// not necessary for web push, as it has built-in encryption.

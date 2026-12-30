@@ -67,6 +67,8 @@ func (gmx *Gomuks) HandleSSE(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	defer gmx.EventBuffer.Unsubscribe(listenerID)
+	gmx.Client.FrontendConnected(listenerID, prevListenerID)
+	defer gmx.Client.FrontendDisconnected(listenerID)
 
 	initErr := sw.writeMany(
 		jsoncmd.SpecRunID.Format(&jsoncmd.RunData{
@@ -174,9 +176,10 @@ func (gmx *Gomuks) HandleSSEPing(w http.ResponseWriter, r *http.Request) {
 		mautrix.MBadState.WithMessage("Run ID mismatch").Write(w)
 	} else if listenerID == 0 {
 		mautrix.MInvalidParam.WithMessage("Invalid listener ID").Write(w)
-	} else if lastReceivedEvent == 0 {
-		mautrix.MInvalidParam.WithMessage("Invalid last event ID").Write(w)
 	} else {
-		gmx.EventBuffer.SetLastAckedID(listenerID, lastReceivedEvent)
+		gmx.Client.FrontendSeen(listenerID)
+		if lastReceivedEvent != 0 {
+			gmx.EventBuffer.SetLastAckedID(listenerID, lastReceivedEvent)
+		}
 	}
 }
