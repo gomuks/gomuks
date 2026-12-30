@@ -430,8 +430,11 @@ func (h *HiClient) updateRoomRTC(ctx context.Context, roomID id.RoomID, force bo
 		h.rtc.sent[roomID] = state
 	}
 
-	if timer := h.rtc.expiryTimers[roomID]; timer != nil {
+	timer := h.rtc.expiryTimers[roomID]
+	if timer != nil && !force {
 		timer.Stop()
+		delete(h.rtc.expiryTimers, roomID)
+		timer = nil
 	}
 	var nextExpiry time.Time
 	for _, member := range state.Members {
@@ -442,7 +445,7 @@ func (h *HiClient) updateRoomRTC(ctx context.Context, roomID id.RoomID, force bo
 	if invite := state.Invite; invite != nil && (nextExpiry.IsZero() || invite.ExpiresAt.Before(nextExpiry)) {
 		nextExpiry = invite.ExpiresAt.Time
 	}
-	if !nextExpiry.IsZero() {
+	if !nextExpiry.IsZero() && timer == nil {
 		bgCtx := zerolog.Ctx(ctx).WithContext(context.Background())
 		h.rtc.expiryTimers[roomID] = time.AfterFunc(time.Until(nextExpiry)+time.Millisecond, func() {
 			h.emitRoomRTC(bgCtx, roomID)
