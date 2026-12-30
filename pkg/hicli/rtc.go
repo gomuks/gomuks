@@ -397,11 +397,11 @@ func (h *HiClient) GetRoomRTC(ctx context.Context, roomID id.RoomID) (*jsoncmd.R
 
 // updateRoomRTC recalculates the call state in a room and returns it if it changed (or if force is true).
 func (h *HiClient) updateRoomRTC(ctx context.Context, roomID id.RoomID, force bool) *jsoncmd.RoomRTC {
-	if h.stopping {
-		return nil
-	}
 	h.rtc.stateLock.Lock()
 	defer h.rtc.stateLock.Unlock()
+	if h.rtc.stopCtx.Err() != nil {
+		return nil
+	}
 	state, err := h.GetRoomRTC(ctx, roomID)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Stringer("room_id", roomID).Msg("Failed to work out call state")
