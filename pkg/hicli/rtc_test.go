@@ -296,3 +296,36 @@ func TestRTCJoinedAt(t *testing.T) {
 		t.Errorf("rejoined at %v, want %v", got, renewal2.Timestamp)
 	}
 }
+
+func TestRTCJoinKindStickyOrder(t *testing.T) {
+	leave := rtcMemberEvent(rtcAlice, "a", event.RTCMembershipLeave, 2*time.Minute)
+	join := rtcMemberEvent(rtcAlice, "a", event.RTCMembershipJoin, time.Minute)
+	join.StickyDuration = jsontime.MS(30 * time.Minute)
+	next := rtcMemberEvent(rtcAlice, "a", event.RTCMembershipJoin, 0)
+	content := parseRTCContent[event.RTCMemberEventContent](next, event.EventRTCMember)
+	previous := []*database.Event{leave, join}
+	if renewed, start := rtcJoinKind(next, content, previous); renewed != nil || !start {
+		t.Error("earlier leave with a later expiry should end the membership")
+	}
+	leave.Timestamp = join.Timestamp
+	leave.StickyDuration = join.StickyDuration
+	leave.ID, join.ID = "$b", "$a"
+	if renewed, start := rtcJoinKind(next, content, previous); renewed != nil || !start {
+		t.Error("leave with a higher event ID should win on equal expiry")
+	}
+	leave.ID = "$0"
+	if renewed, start := rtcJoinKind(next, content, previous); renewed != join || start {
+		t.Error("join with a higher event ID should win on equal expiry")
+	}
+}
+
+func TestRTCMembersOrderedByMemberID(t *testing.T) {
+	first := rtcMemberEvent(rtcAlice, "a", event.RTCMembershipJoin, time.Minute)
+	second := rtcMemberEvent(rtcAlice, "b", event.RTCMembershipJoin, time.Minute)
+	want := []string{"@alice:example.com/a", "@alice:example.com/b"}
+	for range 100 {
+		if got := rtcMembers(second, first); !slices.Equal(got, want) {
+			t.Fatalf("members = %v, want %v", got, want)
+		}
+	}
+}

@@ -204,6 +204,12 @@ func latestPerKey[T any](events []*database.Event, evtType event.Type, key func(
 	return latest
 }
 
+func latestRTCMembers(events []*database.Event) map[string]parsedRTCEvent[event.RTCMemberEventContent] {
+	return latestPerKey(events, event.EventRTCMember, func(content *event.RTCMemberEventContent) string {
+		return content.StickyKey
+	})
+}
+
 // rtcRoomState calculates the state of the default call slot from the active sticky events in a room.
 func rtcRoomState(
 	ownUserID id.UserID,
@@ -230,9 +236,7 @@ func rtcRoomState(
 	if !state.SlotOpen {
 		return state
 	}
-	for _, latest := range latestPerKey(sticky, event.EventRTCMember, func(content *event.RTCMemberEventContent) string {
-		return content.StickyKey
-	}) {
+	for _, latest := range latestRTCMembers(sticky) {
 		evt, content := latest.evt, latest.content
 		expiresAt := rtcExpiry(evt)
 		// Unencrypted memberships in encrypted rooms count as left
@@ -268,7 +272,11 @@ func rtcRoomState(
 		state.Members = append(state.Members, member)
 	}
 	slices.SortFunc(state.Members, func(a, b *jsoncmd.RTCMember) int {
-		return cmp.Or(a.JoinedAt.Compare(b.JoinedAt.Time), strings.Compare(a.UserID.String(), b.UserID.String()))
+		return cmp.Or(
+			a.JoinedAt.Compare(b.JoinedAt.Time),
+			cmp.Compare(a.UserID, b.UserID),
+			cmp.Compare(a.MemberID, b.MemberID),
+		)
 	})
 
 	// Invites are answered by joining or leaving the call after them, or declining them
@@ -1091,32 +1099,21 @@ func rtcJoinedAt(evt *database.Event) jsontime.UnixMilli {
 }
 
 // rtcJoinKind returns the event whose membership a join renews, if any, and whether the join starts the call,
-// given the memberships before it, oldest first.
+// given the memberships before it.
 func rtcJoinKind(evt *database.Event, content *event.RTCMemberEventContent, previous []*database.Event) (renewed *database.Event, start bool) {
-	type memberKey struct {
-		sender id.UserID
-		id     string
-	}
-	joined := make(map[memberKey]*database.Event)
-	for _, prev := range previous {
-		// Redacted memberships still end earlier ones
-		prevContent := parseRTCContent[event.RTCMemberEventContent](prev, event.EventRTCMember)
-		if prevContent == nil || prevContent.SlotID != content.SlotID {
+	start = true
+	for _, latest := range latestRTCMembers(previous) {
+		prev, prevContent := latest.evt, latest.content
+		if prev.RedactedBy != "" || prevContent.SlotID != content.SlotID ||
+			prevContent.Member.Membership != event.RTCMembershipJoin || !rtcExpiry(prev).After(evt.Timestamp.Time) {
 			continue
 		}
-		key := memberKey{prev.Sender, prevContent.Member.ID}
-		isJoin := prev.RedactedBy == "" && prevContent.Member.Membership == event.RTCMembershipJoin
-		if isJoin && rtcExpiry(prev).After(evt.Timestamp.Time) {
-			joined[key] = prev
-		} else {
-			delete(joined, key)
+		if prev.Sender == evt.Sender && prevContent.Member.ID == content.Member.ID {
+			return prev, false
 		}
+		start = false
 	}
-	// Only while still joined, as rejoining with the same member ID, after leaving or expiring, is a new join
-	if renewed = joined[memberKey{evt.Sender, content.Member.ID}]; renewed != nil {
-		return renewed, false
-	}
-	return nil, len(joined) == 0
+	return nil, start
 }
 
 func recalculateRTCMembers(events []*database.Event, firstDecrypted, lastDecrypted time.Time) (changed []*database.Event) {
