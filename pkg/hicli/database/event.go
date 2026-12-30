@@ -154,7 +154,7 @@ const getRoomsWithRTCQuery = `
 	SELECT room_id FROM current_state WHERE event_type = 'm.rtc.slot'
 	UNION
 	SELECT room_id FROM event
-	WHERE sticky_duration IS NOT NULL AND timestamp > $2 AND timestamp + sticky_duration > $3
+	WHERE sticky_duration IS NOT NULL AND timestamp > $1 AND timestamp + sticky_duration > $2
 		AND (COALESCE(decrypted_type, type) LIKE 'm.rtc.%' OR COALESCE(decrypted_type, type) = 'org.matrix.msc4075.rtc.notification')
 `
 
