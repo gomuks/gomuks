@@ -33,7 +33,8 @@ export type RoomType = "" |
 	"m.policy" |
 	"org.matrix.msc3417.call" |
 	"fi.mau.msc2545.image_pack" |
-	"de.gematik.tim.roomtype.default.v1"
+	"de.gematik.tim.roomtype.default.v1" |
+	"com.beeper.image_pack"
 export type RelationType = "m.annotation" | "m.reference" | "m.replace" | "m.thread"
 export type Direction = "b" | "f"
 

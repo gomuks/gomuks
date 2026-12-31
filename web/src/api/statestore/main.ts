@@ -295,6 +295,7 @@ export class StateStore {
 		case "org.matrix.msc3417.call":
 		case "fi.mau.msc2545.image_pack":
 		case "de.gematik.tim.roomtype.default.v1":
+		case "com.beeper.image_pack":
 			return true
 		}
 	}

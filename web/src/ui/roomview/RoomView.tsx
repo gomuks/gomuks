@@ -48,6 +48,7 @@ function getViewForRoomType(roomType: RoomType | undefined): JSX.Element | null 
 	case "org.matrix.msc3417.call":
 		return <ElementCall />
 	case "fi.mau.msc2545.image_pack":
+	case "com.beeper.image_pack":
 		return <Suspense fallback={<div style={{ display: "flex", justifyContent: "center", marginTop: "2rem" }}>
 			<GridLoader color="var(--primary-color)" size={20} />
 		</div>}>
